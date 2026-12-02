@@ -284,8 +284,6 @@ Current v0.1 limitations:
 
 Planned post-0.1 work:
 
-- Plain-text container transcripts in [docs/demos/](docs/demos/).
-- Standalone Linux release binaries (`amd64`, `arm64`) with SHA-256 checksums.
 - Additional distribution coverage, rules, and locale translations.
 - Upgrade to a newer major `textual` release.
 
