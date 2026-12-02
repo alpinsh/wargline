@@ -1,0 +1,69 @@
+[
+  {
+    "Id": "a1b2c3d4e5f60000000000000000000000000000000000000000000000000001",
+    "Name": "/app-db-1",
+    "Config": {
+      "Image": "postgres:16",
+      "Labels": {
+        "com.docker.compose.project.config_files": "/srv/app/compose.yaml",
+        "com.docker.compose.service": "db"
+      }
+    },
+    "NetworkSettings": {
+      "Ports": {
+        "5432/tcp": [
+          {
+            "HostIp": "0.0.0.0",
+            "HostPort": "5432"
+          },
+          {
+            "HostIp": "::",
+            "HostPort": "5432"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "Id": "b2c3d4e5f6070000000000000000000000000000000000000000000000000002",
+    "Name": "/app-cache-1",
+    "Config": {
+      "Image": "redis:7-alpine",
+      "Labels": {
+        "com.docker.compose.project.config_files": "/srv/app/compose.yaml",
+        "com.docker.compose.service": "cache"
+      }
+    },
+    "NetworkSettings": {
+      "Ports": {
+        "6379/tcp": [
+          {
+            "HostIp": "127.0.0.1",
+            "HostPort": "6379"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "Id": "c3d4e5f607180000000000000000000000000000000000000000000000000003",
+    "Name": "/app-web-1",
+    "Config": {
+      "Image": "nginx:1.27-alpine",
+      "Labels": {
+        "com.docker.compose.project.config_files": "/srv/app/compose.yaml",
+        "com.docker.compose.service": "web"
+      }
+    },
+    "NetworkSettings": {
+      "Ports": {
+        "80/tcp": [
+          {
+            "HostIp": "0.0.0.0",
+            "HostPort": "8080"
+          }
+        ]
+      }
+    }
+  }
+]

@@ -1,0 +1,129 @@
+# Default GTFOBins sudo escalation list packaged with wargline.
+# Users can extend or override entries via /etc/wargline/gtfobins_sudo.yaml.
+# mode:
+#   always - escapes regardless of arguments (editors, pagers, shells, interpreters, etc.)
+#   args   - escapes only with attacker-chosen arguments (no arg list or wildcards)
+binaries:
+  - basename: bash
+    reason: shell_escape
+    mode: always
+  - basename: sh
+    reason: shell_escape
+    mode: always
+  - basename: zsh
+    reason: shell_escape
+    mode: always
+  - basename: dash
+    reason: shell_escape
+    mode: always
+  - basename: vi
+    reason: shell_escape
+    mode: always
+  - basename: vim
+    reason: shell_escape
+    mode: always
+  - basename: nano
+    reason: shell_escape
+    mode: always
+  - basename: less
+    reason: shell_escape
+    mode: always
+  - basename: more
+    reason: shell_escape
+    mode: always
+  - basename: man
+    reason: shell_escape
+    mode: always
+  - basename: awk
+    reason: shell_escape
+    mode: args
+  - basename: find
+    reason: shell_escape
+    mode: args
+  - basename: env
+    reason: shell_escape
+    mode: args
+  - basename: perl*
+    reason: shell_escape
+    mode: always
+  - basename: python*
+    reason: shell_escape
+    mode: always
+  - basename: ruby*
+    reason: shell_escape
+    mode: always
+  - basename: node*
+    reason: shell_escape
+    mode: always
+  - basename: lua
+    reason: shell_escape
+    mode: always
+  - basename: php
+    reason: shell_escape
+    mode: always
+  - basename: gdb
+    reason: shell_escape
+    mode: always
+  - basename: make
+    reason: shell_escape
+    mode: args
+  - basename: git
+    reason: shell_escape
+    mode: args
+  - basename: ftp
+    reason: shell_escape
+    mode: always
+  - basename: socat
+    reason: shell_escape
+    mode: always
+  - basename: screen
+    reason: shell_escape
+    mode: always
+  - basename: tmux
+    reason: shell_escape
+    mode: always
+  - basename: xargs
+    reason: shell_escape
+    mode: args
+  - basename: busybox
+    reason: shell_escape
+    mode: args
+  - basename: journalctl
+    reason: shell_escape
+    mode: always
+  - basename: systemctl
+    reason: shell_escape
+    mode: args
+  - basename: tee
+    reason: file_write
+    mode: args
+  - basename: cp
+    reason: file_write
+    mode: args
+  - basename: dd
+    reason: file_write
+    mode: args
+  - basename: tar
+    reason: file_write
+    mode: args
+  - basename: zip
+    reason: file_write
+    mode: args
+  - basename: rsync
+    reason: file_write
+    mode: args
+  - basename: sed
+    reason: file_write
+    mode: args
+  - basename: chmod
+    reason: file_write
+    mode: args
+  - basename: chown
+    reason: file_write
+    mode: args
+  - basename: crontab
+    reason: file_write
+    mode: args
+  - basename: docker
+    reason: container_escape
+    mode: args

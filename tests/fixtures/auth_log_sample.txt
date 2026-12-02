@@ -1,0 +1,5 @@
+Nov 22 04:00:00 srv01 sshd[900]: Failed password for root from 192.0.2.99 port 40001 ssh2
+Nov 24 14:30:10 srv01 sshd[1101]: Failed password for root from 192.0.2.15 port 44100 ssh2
+Nov 25 02:15:44 srv01 sshd[1108]: Failed password for invalid user guest from 198.51.100.22 port 44120 ssh2
+Nov 25 07:45:00 srv01 sshd[1112]: Failed password for root from 192.0.2.15 port 44199 ssh2
+Nov 25 07:46:00 srv01 sshd[1115]: Accepted publickey for ops from 203.0.113.10 port 51000 ssh2

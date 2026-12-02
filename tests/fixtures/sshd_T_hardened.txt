@@ -1,0 +1,12 @@
+port 22
+addressfamily any
+listenaddress 0.0.0.0:22
+permitrootlogin no
+pubkeyauthentication yes
+passwordauthentication no
+kbdinteractiveauthentication no
+permitemptypasswords no
+maxauthtries 3
+x11forwarding no
+usepam yes
+subsystem sftp /usr/lib/openssh/sftp-server

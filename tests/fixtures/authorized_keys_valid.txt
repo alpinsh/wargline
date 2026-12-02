@@ -1,0 +1,4 @@
+# Synthetic authorized_keys fixture for ops@example.org
+
+ssh-ed25519 c3NoLWVkMjU1MTktdGVzdC1maXh0dXJlLWtleS0wMDE= ops@example.org
+from="192.0.2.0/24",restrict ssh-ed25519 c3NoLWVkMjU1MTktdGVzdC1maXh0dXJlLWtleS0wMDI= ci@example.org

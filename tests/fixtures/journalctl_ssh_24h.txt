@@ -1,0 +1,8 @@
+Nov 25 08:11:02 srv01 sshd[1011]: Invalid user admin from 192.0.2.10 port 51204
+Nov 25 08:11:02 srv01 sshd[1011]: Failed password for invalid user admin from 192.0.2.10 port 51204 ssh2
+Nov 25 08:11:05 srv01 sshd[1012]: Failed password for root from 192.0.2.10 port 51205 ssh2
+Nov 25 09:04:19 srv01 sshd[1020]: Failed password for root from 198.51.100.7 port 49012 ssh2
+Nov 25 09:04:22 srv01 sshd[1020]: Failed keyboard-interactive/pam for invalid user deploy from 198.51.100.7 port 49012 ssh2
+Nov 25 10:15:30 srv01 sshd[1044]: error: maximum authentication attempts exceeded for root from 203.0.113.55 port 60011 ssh2 [preauth]
+Nov 25 10:19:01 srv01 sshd[1050]: Accepted publickey for ops from 192.0.2.42 port 55100 ssh2: ED25519 SHA256:SyntheticTestFingerprint0000000000000000000
+Nov 25 11:02:11 srv01 sshd[1062]: Connection closed by authenticating user root 203.0.113.55 port 60120 [preauth]

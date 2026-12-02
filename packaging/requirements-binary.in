@@ -1,0 +1,7 @@
+# Direct inputs for locking packaging/requirements-binary.txt with hashes on Linux.
+# Lock with:
+#   uv pip compile packaging/requirements-binary.in --universal --python-version 3.12 --generate-hashes --no-emit-package wargline -o packaging/requirements-binary.txt
+pyinstaller>=6.10,<7
+pyinstaller-hooks-contrib>=2025.1
+hatchling>=1.25,<2
+.[mcp,tui]

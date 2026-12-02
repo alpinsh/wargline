@@ -1,0 +1,10 @@
+Defaults env_reset
+Defaults !env_reset
+Defaults env_keep += "LD_PRELOAD PYTHONPATH"
+Defaults:deploy !authenticate
+Cmnd_Alias WEB = /usr/bin/systemctl restart nginx
+User_Alias OPS = ops, backup
+ops ALL=(ALL) NOPASSWD: ALL
+%deploy ALL=(root) NOPASSWD: /usr/bin/vim /etc/nginx/*, WEB, sudoedit /etc/hosts
+backup ALL=(root) /usr/bin/tar, !/usr/bin/su
+OPS ALL=(ALL:ALL) ALL

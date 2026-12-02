@@ -1,0 +1,6 @@
+# Misordered sshd_config where directives appear before Include
+Port 22
+PermitRootLogin yes
+PasswordAuthentication yes
+Include /etc/ssh/sshd_config.d/*.conf
+MaxAuthTries 6

@@ -1,0 +1,60 @@
+# Default high-risk ports list packaged with wargline.
+# Users can extend or override entries via /etc/wargline/high_risk_ports.yaml.
+# Each entry lists a port that is high risk if reachable from untrusted networks.
+ports:
+  - port: 5432
+    protocol: tcp
+    service: PostgreSQL
+    risk_key: database
+  - port: 3306
+    protocol: tcp
+    service: MySQL/MariaDB
+    risk_key: database
+  - port: 6379
+    protocol: tcp
+    service: Redis
+    risk_key: datastore
+  - port: 27017
+    protocol: tcp
+    service: MongoDB
+    risk_key: database
+  - port: 9200
+    protocol: tcp
+    service: Elasticsearch/OpenSearch
+    risk_key: search_index
+  - port: 11211
+    protocol: any
+    service: Memcached
+    risk_key: cache
+  - port: 2375
+    protocol: tcp
+    service: Docker API (plain TCP)
+    risk_key: docker_api_plain
+  - port: 2376
+    protocol: tcp
+    service: Docker API (TLS)
+    risk_key: docker_api_tls
+  - port: 2379
+    protocol: tcp
+    service: etcd
+    risk_key: cluster_store
+  - port: 10250
+    protocol: tcp
+    service: kubelet
+    risk_key: container_runtime
+  - port: 11434
+    protocol: tcp
+    service: Ollama
+    risk_key: ai_inference
+  - port: 1234
+    protocol: tcp
+    service: LM Studio
+    risk_key: ai_inference
+  - port: 8188
+    protocol: tcp
+    service: ComfyUI
+    risk_key: ai_inference
+  - port: 8888
+    protocol: tcp
+    service: Jupyter
+    risk_key: notebook

@@ -1,0 +1,461 @@
+meta:
+  lang: en
+
+rules:
+  ssh_hardening:
+    title: "OpenSSH daemon hardening"
+    risk: >-
+      Permissive SSH daemon settings expose remote login to credential stuffing,
+      brute-force guessing, and direct root compromise.
+    evidence_summary: >-
+      Detected {issue_count} non-compliant sshd setting(s): {settings}.
+      Last 24h telemetry: {telemetry_summary}.
+      Key pre-flight check: {preflight_summary}.
+    remediation_overview: >-
+      Write an OpenSSH drop-in file at /etc/ssh/sshd_config.d/00-wargline.conf
+      to enforce key-only authentication, disable direct root login, lower
+      MaxAuthTries to 3, and disable X11 forwarding. Validate syntax with
+      `sshd -t`, verify effective settings with `sshd -T`, arm a systemd
+      rollback timer, and reload the SSH service.
+    blast_radius: >-
+      Reloads the SSH daemon. Existing SSH sessions stay open, but new logins
+      require a valid SSH key once password auth is disabled.
+    telemetry_available: >-
+      {failed_connections} failed connection(s) ({failed_auth_events} auth event(s))
+      from {unique_ips} unique IP(s) via {source}
+    telemetry_unavailable: "unavailable ({reason})"
+    preflight_ok: "verified valid authorized_keys for {users}"
+    preflight_blocked: "blocked ({reason})"
+    block_reason_no_keys: >-
+      Refusing to disable password or root login: no valid authorized_keys entry
+      with safe StrictModes ownership and permissions was found for {users}.
+      Install an SSH public key first (for example: `ssh-copy-id user@host`) and
+      verify key login in a second terminal before retrying.
+    block_reason_pubkey_disabled: >-
+      Refusing to disable password authentication: PubkeyAuthentication is disabled
+      in the effective sshd configuration for {users}.
+    block_reason_authorized_keys_command: >-
+      Refusing to disable password authentication: AuthorizedKeysCommand ({command})
+      is configured, so static file pre-flight cannot verify dynamic key lookup.
+    block_reason_user_denied: >-
+      Refusing to harden SSH: user {users} is not permitted by effective sshd
+      access-control directives ({detail}).
+    block_reason_auth_methods: >-
+      Refusing to disable password or keyboard-interactive authentication:
+      effective AuthenticationMethods ({methods}) cannot be satisfied by
+      publickey alone.
+    block_reason_include_precedence: >-
+      Refusing to write drop-in: {detail}
+    warn_no_watchdog_continue: >-
+      Dead-man's switch arming will be attempted; with --no-watchdog set,
+      apply will continue if unavailable.
+    warn_max_auth_tries_lowered: >-
+      Lowering MaxAuthTries to 3: each key offered by the client counts as an
+      attempt, so a client with many keys in its agent can be refused. Set
+      `IdentitiesOnly yes` and `IdentityFile` for this host on the client.
+
+  firewall_docker_bypass:
+    title: "Docker wildcard published ports exposed"
+    risk: >-
+      Container ports published on wildcard addresses (0.0.0.0 or ::) are
+      exposed on every host interface. When no host firewall is active they are
+      directly reachable; when UFW is active, Docker DNATs published traffic in
+      PREROUTING and accepts it in FORWARD before it reaches UFW INPUT rules;
+      when firewalld is active, Docker creates a `docker` zone with target
+      ACCEPT and a `docker-forwarding` policy from any zone. High-risk ports
+      are high risk if reachable from untrusted networks.
+    evidence_summary: >-
+      Found {port_count} wildcard-published container port binding(s) ({bindings})
+      classified as {exposure_label} (active host firewalls: [{firewalls}];
+      Docker firewall backend: {backend}; discovery source: {source}).
+    remediation_overview: >-
+      Manual remediation in v0.1. Bind container ports to 127.0.0.1 or a VPN
+      interface address in Docker Compose ("127.0.0.1:HOST:CONTAINER"), or
+      enforce host-side filtering appropriate for the active Docker firewall
+      backend (conntrack --ctorigdstport rules in DOCKER-USER for iptables, or
+      a dedicated nftables table for the nftables backend).
+    blast_radius: >-
+      Read-only in v0.1; no automatic changes are made. Rebinding container
+      ports or adding forward-chain filters manually may interrupt external
+      clients that rely on direct host-port access.
+    block_reason_manual: >-
+      Manual remediation only in v0.1: modifying Docker Compose files or live
+      firewall rules automatically can disrupt running containers and lies
+      outside the drop-in write allowlist. Review the suggested diff and
+      commands in this preview and apply them manually.
+    apply_refused_manual: >-
+      Manual remediation only in v0.1: firewall.docker_bypass does not modify
+      compose files, Docker configs, or firewall rules automatically.
+    rollback_refused_manual: >-
+      Manual remediation only in v0.1: firewall.docker_bypass creates no
+      snapshots and has nothing to roll back.
+    guidance_compose_text: >-
+      Bind published port(s) to loopback ("127.0.0.1:{host_port}:{container_port}"){vpn_clause}
+      for container {container} ({image}).
+    guidance_compose_vpn_clause: " or VPN address ({vpn_iface}: \"{vpn_ip}:{host_port}:{container_port}\")"
+    guidance_iptables_note: >-
+      iptables backend detected: packets reaching DOCKER-USER have already been
+      DNATed to the container port, so filter rules must match the original host
+      port using `-m conntrack --ctorigdstport <host_port> --ctdir ORIGINAL`.
+      Replace <ext_iface> with your external interface name.
+    guidance_nftables_note: >-
+      Docker nftables firewall backend detected (/etc/docker/daemon.json
+      "firewall-backend": "nftables"): define a separate nftables filter table
+      (for example, a dedicated inet table with a forward hook ordered ahead of
+      Docker's rules) as documented in Docker's nftables firewall guide, or
+      rebind published ports to 127.0.0.1 / a VPN address.
+
+  services_exposed_ports:
+    title: "High-risk services exposed on non-local interfaces"
+    risk: >-
+      Network services bound to wildcard or non-VPN interfaces are high risk if
+      reachable from untrusted networks, and a world-accessible Docker socket
+      or unencrypted Docker TCP API (2375) allows host-equivalent privilege
+      escalation.
+    evidence_summary: >-
+      Detected {issue_count} exposure(s): {exposures}. Active host firewall(s):
+      {firewalls}.{docker_ref}
+    evidence_docker_ref: " Skipped {count} Docker-published port(s); see rule firewall.docker_bypass."
+    remediation_overview: >-
+      Manual remediation in v0.1. Reconfigure each listed service to bind to
+      loopback (127.0.0.1 / ::1) or an active VPN interface address, restrict
+      host firewall rules, and ensure /var/run/docker.sock is not world-readable
+      or world-writable (0660 root:docker).
+    blast_radius: >-
+      Read-only in v0.1; no automatic changes are made. Rebinding listening
+      addresses manually requires restarting each service and may disconnect
+      remote clients that are not using loopback or VPN access.
+    block_reason_manual: >-
+      Manual remediation only in v0.1: editing service configs or restarting
+      application daemons automatically can disrupt running workloads and lies
+      outside the drop-in write allowlist. Apply the listed bind-address and
+      permission changes manually.
+    apply_refused_manual: >-
+      Manual remediation only in v0.1: services.exposed_ports does not modify
+      service configurations, socket permissions, or firewall rules automatically.
+    rollback_refused_manual: >-
+      Manual remediation only in v0.1: services.exposed_ports creates no
+      snapshots and has nothing to roll back.
+    guidance_bind_loopback: >-
+      Reconfigure the listener on port {port}/{proto} (commonly {service},
+      currently bound to {address}) to bind to loopback (127.0.0.1:{port})
+      because it is high risk if reachable from untrusted networks.
+    guidance_bind_vpn: >-
+      Reconfigure the listener on port {port}/{proto} (commonly {service},
+      currently bound to {address}) to bind to loopback (127.0.0.1:{port}) or
+      VPN interface {vpn_iface} ({vpn_ip}:{port}) because it is high risk if
+      reachable from untrusted networks.
+    guidance_docker_sock: >-
+      Restrict /var/run/docker.sock permissions (currently {mode}) to root and
+      the docker group: `chown root:docker /var/run/docker.sock && chmod 0660 /var/run/docker.sock`.
+    guidance_docker_2375: >-
+      Disable the unencrypted Docker TCP API on port 2375 or bind it to
+      loopback/TLS client-authenticated access only; plain TCP 2375 is high
+      risk if reachable from untrusted networks.
+    guidance_docker_bypass_ref: >-
+      Skipped {count} socket(s) owned by docker-proxy or matching Docker-published
+      ports ({ports}); remediate those under rule `firewall.docker_bypass`.
+
+  sysctl_network:
+    title: "Kernel network sysctl hardening"
+    risk: >-
+      Permissive kernel network parameters expose the host to SYN flood
+      exhaustion, ICMP redirect route injection, source-routed traffic, and
+      spoofed source packets.
+    evidence_summary: >-
+      Detected {issue_count} non-compliant runtime sysctl parameter(s): {params}.{extra}
+    evidence_skipped_note: "Skipped {count} unavailable key(s): {keys}."
+    evidence_iface_note: "Per-interface overrides observed (evidence only): {overrides}."
+    evidence_ufw_boot_note: "Overridden at boot by {file} (ufw): {keys}."
+    remediation_overview: >-
+      Write runtime-present network hardening keys to /etc/sysctl.d/99-wargline.conf
+      (using loose rp_filter=2 when rp_filter is disabled and never touching
+      ip_forward or forwarding keys), arm a systemd rollback timer, load the
+      drop-in with `sysctl -p`, and verify every key with `sysctl -n`.
+    blast_radius: >-
+      Updates live kernel networking parameters without restarting services.
+      Enabling rp_filter or disabling ICMP redirects can drop traffic on hosts
+      with asymmetric routing or custom route redirects; protected by a systemd
+      rollback timer that restores both files and runtime sysctl values.
+    block_reason_container: >-
+      Refusing to apply kernel sysctl changes inside a container ({reason}).
+      Configure sysctl parameters on the container host instead.
+    block_reason_precedence: >-
+      Refusing to write /etc/sysctl.d/99-wargline.conf: later-sorting sysctl.d
+      file(s) override managed key(s): {files}. Remove or update the conflicting
+      entries first.
+    warn_no_systemd: >-
+      systemd is not active; automatic dead-man's switch rollback requires systemd.
+    warn_no_watchdog_continue: >-
+      Dead-man's switch arming will be attempted; with --no-watchdog set,
+      apply will continue if unavailable.
+    warn_ufw_boot_override: >-
+      {file} (ufw) overrides managed sysctl key(s) ({keys}) at boot after
+      systemd-sysctl runs. Apply still writes /etc/sysctl.d/99-wargline.conf
+      and does not edit {file}; change or comment out those lines in {file}
+      and run `ufw reload` so the hardened values persist across reboots.
+    apply_blocked_default: "Sysctl remediation is blocked by pre-flight checks."
+    error_watchdog_failed: >-
+      Dead-man's switch could not be armed; restored snapshot without loading
+      sysctl changes. Pass allow_no_watchdog/--no-watchdog to proceed without
+      an automatic rollback timer.
+    error_load_failed: >-
+      `sysctl -p /etc/sysctl.d/99-wargline.conf` failed; restored files and
+      runtime values: {detail}
+    error_runtime_write_failed: >-
+      `sysctl -w {key}={value}` failed; restored files and runtime values: {detail}
+    error_verify_failed: >-
+      Post-apply `sysctl -n` verification failed; restored files and runtime
+      values. Mismatches: {mismatches}
+    apply_success: "Applied {path} and verified runtime sysctl values."
+    rollback_success: "Restored snapshot {snapshot_id} and reverted runtime sysctl values."
+
+  unattended_upgrades:
+    title: "Automatic security updates"
+    risk: >-
+      Without automatic security updates, known vulnerabilities in internet-facing
+      services and base OS libraries remain unpatched between manual maintenance
+      windows.
+    evidence_summary: >-
+      Detected {issue_count} failing automatic-update condition(s): {conditions}.
+    remediation_overview: >-
+      On Debian/Ubuntu with the unattended-upgrades package installed and
+      apt-daily-upgrade.timer enabled, write /etc/apt/apt.conf.d/20auto-upgrades
+      to enable periodic package list updates and unattended upgrades, then
+      verify effective settings with `apt-config dump APT::Periodic`.
+    remediation_overview_rhel: >-
+      Manual remediation in v0.1 on RHEL/Fedora. Install dnf-automatic, set
+      `apply_updates = yes` under `[commands]` in /etc/dnf/automatic.conf, and
+      enable `dnf-automatic.timer` or `dnf-automatic-install.timer`.
+    blast_radius: >-
+      Writes /etc/apt/apt.conf.d/20auto-upgrades on Debian/Ubuntu only; does not
+      restart services or install packages. Automatic security upgrades run on
+      the scheduled apt-daily-upgrade timer.
+    block_reason_package_missing: >-
+      Package `unattended-upgrades` is not installed. wargline never installs
+      packages automatically; install it first with `sudo apt install unattended-upgrades`.
+    block_reason_timer_disabled: >-
+      Timer `{timer}` is not enabled (state: {state}). wargline does not enable
+      systemd units in v0.1; enable it manually with
+      `sudo systemctl enable --now {timer}`.
+    block_reason_rhel_guidance: >-
+      Manual remediation only in v0.1 on RHEL/Fedora: install `dnf-automatic`,
+      set `apply_updates = yes` under `[commands]` in /etc/dnf/automatic.conf,
+      and run `sudo systemctl enable --now dnf-automatic.timer` (or
+      `dnf-automatic-install.timer`).
+    apply_refused_rhel_guidance: >-
+      Manual remediation only in v0.1 on RHEL/Fedora: install `dnf-automatic`,
+      set `apply_updates = yes` in /etc/dnf/automatic.conf, and enable
+      `dnf-automatic.timer` or `dnf-automatic-install.timer`.
+    apply_blocked_default: "Automatic updates remediation is blocked by pre-flight checks."
+    warn_override_present: >-
+      Existing APT configuration override(s) detected in {files}; post-apply
+      verification will restore 20auto-upgrades if an override remains effective.
+    error_verify_cmd_failed: >-
+      `apt-config dump APT::Periodic` failed after writing 20auto-upgrades;
+      restored snapshot: {detail}
+    error_override_persists: >-
+      Automatic upgrades remain disabled in effective `apt-config dump` after
+      writing /etc/apt/apt.conf.d/20auto-upgrades; restored snapshot. Overriding
+      configuration: {overrides}.
+    apply_success: "Applied {path} and verified effective APT::Periodic settings."
+    rollback_success: "Restored snapshot {snapshot_id}."
+
+  sudoers_audit:
+    title: "Sudoers privilege escalation audit"
+    risk: >-
+      Overly broad sudoers rules, passwordless ALL grants, GTFOBins binaries
+      runnable as root, wildcard command arguments, unsafe environment Defaults,
+      writable sudoers files, or docker group membership allow local privilege
+      escalation to root.
+    evidence_summary: >-
+      Detected {issue_count} sudoers security issue(s) via {source}: {issues}.{extra}
+    evidence_summary_unprivileged: >-
+      Sudoers audit incomplete: reading /etc/sudoers requires root privileges
+      (source: {source}). Run with sudo for full results.{extra}
+    evidence_partial_note: "Fallback scan results are partial; aliases and bound Defaults were not fully resolved."
+    evidence_cloud_init_note: "Cloud-init note: {notes}"
+    remediation_overview: >-
+      Manual remediation only in v0.1. Edit sudoers files with `visudo` or
+      `visudo -f <file>` and always validate with `visudo -cf <file>` before
+      installing any edit. Replace NOPASSWD: ALL and GTFOBins commands with
+      narrow, password-authenticated commands or `sudoedit`, restore
+      `Defaults env_reset`, remove dangerous variables from `env_keep`, fix
+      sudoers file ownership/modes, and restrict `docker` group membership.
+    blast_radius: >-
+      Read-only in v0.1; no automatic edits are made. Installing an invalid
+      sudoers file or removing administrative access manually can lock out
+      sudo privileges; validate every edit with `visudo -cf <file>` first.
+    block_reason_manual: >-
+      Manual remediation only in v0.1: automated sudoers edits risk privilege
+      lockout. Review the suggested replacement lines, edit with `visudo`, and
+      validate with `visudo -cf <file>` before installing changes.
+    apply_refused_manual: >-
+      Manual remediation only in v0.1: system.sudoers_audit does not modify
+      /etc/sudoers, /etc/sudoers.d/*, or group memberships automatically.
+    rollback_refused_manual: >-
+      Manual remediation only in v0.1: system.sudoers_audit creates no
+      snapshots and has nothing to roll back.
+    permission_note_unreadable: >-
+      Reading /etc/sudoers requires root privileges (permission denied);
+      sudoers rules could not be audited. Re-run with sudo.
+    permission_note_partial_fallback: >-
+      cvtsudoers is not installed; fell back to a limited line scan of
+      /etc/sudoers and /etc/sudoers.d/*. Results are partial (aliases and
+      complex Defaults bindings are not resolved).
+    permission_note_partial_file_unreadable: >-
+      Could not read {path} (permission denied); sudoers audit results are partial.
+    summary_unprivileged: >-
+      Sudoers audit incomplete: permission denied reading /etc/sudoers (run with sudo).
+    summary_issues: >-
+      Detected {issue_count} sudoers issue(s): {details}
+    cloud_init_note_attributed: >-
+      Entry for {principal} originates from /etc/sudoers.d/90-cloud-init-users
+      (created by cloud-init by default).
+    cloud_init_note_uncertain: >-
+      Principal {principal} appears in /etc/sudoers.d/90-cloud-init-users
+      (created by cloud-init by default), but exact file attribution is
+      uncertain because cvtsudoers JSON does not carry file names.
+    ignored_uid0_note: >-
+      ignored_uid0: ignored UID 0 principal(s) ({principals}); UID 0 grants no
+      additional privilege.
+    guidance_validate_visudo: >-
+      Before installing any sudoers edit, validate the staged file with
+      `visudo -cf {path}` (or edit directly with `visudo -f {path}`).
+    guidance_syntax_error: >-
+      Fix the sudoers syntax error at {location} and validate with
+      `visudo -cf {path}` before installing.
+    guidance_nopasswd_all: >-
+      Replace `{principal} ALL=(ALL) NOPASSWD: ALL` with password-authenticated,
+      explicit command paths, for example:
+      `{principal} ALL=(root) /usr/bin/<command>`.
+    guidance_gtfobins_editor: >-
+      Replace root `{binary}` access for {principal} ({reason}) with
+      `{principal} ALL=(root) sudoedit /path/to/file`.
+    guidance_gtfobins_generic: >-
+      Remove root `{binary}` access ({reason}) for {principal} (currently
+      `{command}`), or restrict it to a dedicated root-owned wrapper script
+      without shell or file-write escapes and require password authentication.
+    guidance_argument_wildcard: >-
+      Replace wildcard arguments in `{command}` for {principal} with explicit
+      file paths or a root-owned wrapper script that validates inputs.
+    guidance_ineffective_negation: >-
+      Remove `ALL` from {principal} and grant only an explicit allowlist of
+      commands instead of negating `!{command}`.
+    guidance_env_reset: >-
+      Replace `Defaults !env_reset` with `Defaults env_reset` ({scope}).
+    guidance_env_keep: >-
+      Remove dangerous variable(s) ({variables}) from `Defaults env_keep`
+      ({scope}).
+    guidance_file_permissions_file: >-
+      Fix ownership and permissions on {path} (currently uid={uid}, mode={mode}):
+      `chown root:root {path} && chmod 0440 {path}`.
+    guidance_file_permissions_dir: >-
+      Fix ownership and permissions on {path} (currently uid={uid}, mode={mode}):
+      `chown root:root {path} && chmod 0750 {path}`.
+    guidance_writable_sudo_target: >-
+      Restrict ownership and write permissions on sudo target {path}
+      (currently owner uid {uid}, mode {mode}): `chown root:root {path} && chmod go-w {path}`.
+    guidance_docker_members: >-
+      Members of the `docker` group ({members}) have root-equivalent access;
+      remove non-admin users with `gpasswd -d <user> docker` or use rootless
+      Docker.
+    guidance_unprivileged: >-
+      Re-run the scan with root privileges (`{command}`) to inspect
+      /etc/sudoers and /etc/sudoers.d/*.
+    interpreter_script_note: >-
+      Fixed script `{script}` is passed to `{binary}`; verify that `{script}`
+      and its parent directories are owned by root and not writable by
+      {principal}.
+
+tui:
+  app_title: "wargline hardening wizard"
+  footer_detail: "Detail"
+  footer_filter: "Filter"
+  footer_refresh: "Refresh"
+  footer_quit: "Quit"
+  footer_preview: "Preview"
+  footer_back: "Back"
+  footer_confirm: "Confirm"
+  footer_list: "List"
+  list:
+    header: "Host: {hostname} | Privileges: {privileges} | Findings: {count}"
+    privileges_root: "root"
+    privileges_non_root: "non-root"
+    layer_filter: "Layer: {layer}  [f: cycle | 0:all 1:access 2:network 3:services 4:system]"
+    layer_all: "all"
+    col_severity: "Sev"
+    col_rule: "Rule"
+    col_title: "Title"
+    empty: "[OK] No findings match the current filter."
+    armed_banner: "[WARN] Active armed snapshot {snapshot_id} ({rule_id}): run `{confirm_command}` from a new SSH session or `{rollback_command}`."
+    stale_banner: "[WARN] Stale armed snapshot {snapshot_id} ({rule_id}): clean up with `{rollback_command}`."
+  detail:
+    header: "{tag} {title} ({rule_id})"
+    meta: "Layer: {layer} | MITRE: {mitre}"
+    mitre_none: "none"
+    section_risk: "Risk:"
+    section_evidence_summary: "Evidence summary:"
+    section_evidence: "Evidence:"
+    section_remediation: "Remediation:"
+    section_blast_radius: "Blast radius:"
+    blast_services: "Restarts services: {services}"
+    blast_sessions: "Disrupts active sessions: {disrupts}"
+    blast_deadman: "Dead-man's switch: {required}"
+    section_permissions: "Permission notes:"
+    btn_back: "Back"
+    btn_preview: "Preview"
+  preview:
+    header: "Preview: {rule_id} [{status}]"
+    status_ready: "READY"
+    status_blocked: "BLOCKED"
+    compliant: "[OK] Rule '{rule_id}' is already compliant; no changes needed."
+    block_reason: "[FAIL] {reason}"
+    manual_guidance: "Manual remediation required; automatic apply is disabled."
+    section_warnings: "Warnings and guidance:"
+    section_diffs: "File changes:"
+    section_commands: "Commands:"
+    hash_label: "Preview hash: {preview_hash}"
+    btn_back: "Back"
+    btn_proceed: "Confirm apply"
+  confirm:
+    header: "Confirm apply: {rule_id}"
+    rule_line: "Rule: {rule_id} ({title})"
+    files_line: "Files: {files}"
+    files_none: "none"
+    services_line: "Services reloaded: {services}"
+    services_none: "none"
+    sessions_line: "Active sessions may drop: {disrupts}"
+    watchdog_line: "Watchdog timeout: {timeout}"
+    watchdog_not_required: "not required"
+    watchdog_seconds: "{seconds}s"
+    watchdog_seconds_optional: "{seconds}s (--no-watchdog enabled)"
+    prompt_type_id: "Type `{rule_id}` to enable Apply:"
+    input_placeholder: "Type the rule id"
+    btn_back: "Back"
+    btn_apply: "Apply"
+    applying_status: "Applying. If this terminal is lost, the rollback timer restores the previous state."
+    hash_mismatch: "The system changed since the preview; review the new plan"
+  gate:
+    not_root: "Apply disabled: root privileges are required. Re-run with sudo."
+    armed_snapshot: "Apply disabled: active armed snapshot {snapshot_id} exists. Run `{confirm_command}` from a new SSH session or `{rollback_command}` first."
+    already_applied: "Apply disabled: remediation already applied in this run (snapshot {snapshot_id}). Confirm or roll back before applying another rule."
+    blocked: "Apply disabled: {reason}"
+    blocked_default: "remediation is blocked or read-only."
+  result:
+    header_success: "[OK] Applied {rule_id}"
+    header_failure: "[FAIL] Apply failed: {rule_id}"
+    header_compliant: "[OK] {rule_id} is already compliant"
+    snapshot_line: "Snapshot ID: {snapshot_id}"
+    timer_line: "Timer unit: {unit}"
+    timer_none: "none"
+    confirm_command: "{command}"
+    confirm_instruction: "Open a new SSH session and run the command above before the timer expires. Apply is disabled for the rest of this run."
+    error_line: "Error: {error}"
+    error_unknown: "Remediation failed."
+    snapshot_restored: "Snapshot state: restored"
+    btn_back_list: "Back to list"
+    btn_quit: "Quit"
+  common:
+    "yes": "yes"
+    "no": "no"

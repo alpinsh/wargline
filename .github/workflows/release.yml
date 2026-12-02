@@ -1,0 +1,461 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  version-check:
+    name: Validate version and changelog
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Verify version consistency and release policy
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          PYTHONPATH: src
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          import tomllib
+          from pathlib import Path
+
+          import wargline
+
+          pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+          pyproject_ver = pyproject["project"]["version"]
+          module_ver = wargline.__version__
+          if pyproject_ver != module_ver:
+              raise SystemExit(
+                  f"Version mismatch: pyproject.toml={pyproject_ver!r}, "
+                  f"wargline.__version__={module_ver!r}"
+              )
+
+          event_name = os.environ["EVENT_NAME"]
+          ref_name = os.environ["REF_NAME"]
+
+          if event_name == "push":
+              if not ref_name.startswith("v"):
+                  raise SystemExit(f"Expected tag starting with 'v', got {ref_name!r}")
+              tag_ver = ref_name[1:]
+              if tag_ver != pyproject_ver:
+                  raise SystemExit(
+                      f"Tag version {tag_ver!r} does not match package version {pyproject_ver!r}"
+                  )
+              if not re.fullmatch(r"\d+\.\d+\.\d+", pyproject_ver):
+                  raise SystemExit(
+                      f"Tag release version must be a final release (X.Y.Z), got {pyproject_ver!r}"
+                  )
+              changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+              heading_re = re.compile(
+                  rf"^## \[{re.escape(pyproject_ver)}\] - \d{{4}}-\d{{2}}-\d{{2}}\s*$",
+                  re.MULTILINE,
+              )
+              if not heading_re.search(changelog):
+                  raise SystemExit(
+                      f"CHANGELOG.md must contain a dated heading "
+                      f"'## [{pyproject_ver}] - YYYY-MM-DD' (not Unreleased)"
+                  )
+          elif event_name == "workflow_dispatch":
+              if not re.fullmatch(r"\d+\.\d+\.\d+(?:a|b|rc|\.dev)\d+", pyproject_ver):
+                  raise SystemExit(
+                      f"workflow_dispatch (TestPyPI) requires a pre-release version "
+                      f"(e.g. 0.1.0rc1), got {pyproject_ver!r}"
+                  )
+          else:
+              raise SystemExit(f"Unsupported release trigger event: {event_name!r}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"version={pyproject_ver}\n")
+          print(f"[OK] Verified version {pyproject_ver} for event {event_name}")
+          PY
+
+  ci:
+    name: CI checks
+    needs: version-check
+    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository] actionlint does not support $/ yet
+    permissions:
+      contents: read
+
+  build-python:
+    name: Build sdist and wheel
+    needs: version-check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Build distributions and validate metadata
+        env:
+          VERSION: ${{ needs.version-check.outputs.version }}
+        run: |
+          python -m pip install --no-cache-dir --upgrade pip
+          python -m pip install --no-cache-dir build twine
+          python -m build --outdir dist
+          twine check --strict dist/*
+
+          set -- dist/wargline-*.whl
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            printf '[FAIL] Expected exactly one built wheel in dist/.\n' >&2
+            exit 1
+          fi
+          WHEEL="$1"
+
+          python -m venv /tmp/clean-venv
+          /tmp/clean-venv/bin/pip install --no-cache-dir "${WHEEL}[mcp,tui]"
+          ACTUAL="$(/tmp/clean-venv/bin/wargline --version)"
+          if [ "$ACTUAL" != "wargline ${VERSION}" ]; then
+            printf '[FAIL] Expected "wargline %s", got "%s"\n' "$VERSION" "$ACTUAL" >&2
+            exit 1
+          fi
+          /tmp/clean-venv/bin/wargline --self-test
+
+      - name: Upload Python distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-dist
+          path: dist/*
+          if-no-files-found: error
+
+  build-binary:
+    name: Build Linux binary (${{ matrix.arch }})
+    needs: version-check
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build standalone binary tarball
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: bash packaging/build-binary.sh "$ARCH"
+
+      - name: Upload binary tarball (${{ matrix.arch }})
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-${{ matrix.arch }}
+          path: dist/wargline-*-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+  smoke-binary:
+    name: Smoke binary (${{ matrix.target.arch }}, ${{ matrix.image }})
+    needs:
+      - version-check
+      - build-binary
+    runs-on: ${{ matrix.target.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - ubuntu:22.04
+          - ubuntu:24.04
+          - ubuntu:26.04
+          - debian:12
+          - almalinux:9
+        target:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download binary tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binary-${{ matrix.target.arch }}
+          path: dist
+
+      - name: Run binary smoke checks
+        env:
+          VERSION: ${{ needs.version-check.outputs.version }}
+          ARCH: ${{ matrix.target.arch }}
+          IMAGE: ${{ matrix.image }}
+        run: bash packaging/smoke-binary.sh "dist/wargline-${VERSION}-linux-${ARCH}.tar.gz" "$IMAGE"
+
+  integration-binary:
+    name: Integration scenario 4 with amd64 binary
+    needs:
+      - version-check
+      - build-binary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Download amd64 binary tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binary-amd64
+          path: dist
+
+      - name: Install test runner dependencies
+        run: |
+          python -m pip install --no-cache-dir --upgrade pip
+          python -m pip install --no-cache-dir -e . --group dev
+
+      - name: Run systemd integration scenario 4 with binary
+        env:
+          WARGLINE_INTEGRATION: "1"
+          WARGLINE_INTEGRATION_TARBALL: dist/wargline-${{ needs.version-check.outputs.version }}-linux-amd64.tar.gz
+        run: pytest -q tests/integration/test_scenarios.py -k test_integration_sysctl_apply_and_rollback
+
+  smoke-pipx:
+    name: Smoke pipx install on Ubuntu 24.04
+    needs:
+      - version-check
+      - build-python
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download Python distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-dist
+          path: dist
+
+      - name: Run Ubuntu 24.04 pipx install-path check
+        run: |
+          set -- dist/wargline-*.whl
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            printf '[FAIL] Expected exactly one wheel in dist/.\n' >&2
+            exit 1
+          fi
+          bash packaging/smoke-pipx.sh "$1"
+
+  checksums-and-attest:
+    name: Generate SHA256SUMS and provenance attestations
+    needs:
+      - version-check
+      - ci
+      - build-python
+      - build-binary
+      - smoke-binary
+      - integration-binary
+      - smoke-pipx
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download Python distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-dist
+          path: release-assets
+
+      - name: Download amd64 binary tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binary-amd64
+          path: release-assets
+
+      - name: Download arm64 binary tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binary-arm64
+          path: release-assets
+
+      - name: Generate and verify SHA256SUMS
+        run: |
+          cd release-assets
+          LC_ALL=C sha256sum wargline-*.tar.gz wargline-*.whl > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-assets/*
+
+      - name: Upload release assets bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish-testpypi:
+    name: Publish to TestPyPI
+    needs:
+      - version-check
+      - ci
+      - build-python
+      - build-binary
+      - smoke-binary
+      - integration-binary
+      - smoke-pipx
+      - checksums-and-attest
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    environment: testpypi
+    permissions:
+      id-token: write
+    steps:
+      - name: Download Python distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-dist
+          path: dist
+
+      - name: Publish distributions to TestPyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/
+          attestations: true
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs:
+      - version-check
+      - ci
+      - build-python
+      - build-binary
+      - smoke-binary
+      - integration-binary
+      - smoke-pipx
+      - checksums-and-attest
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - name: Download Python distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-dist
+          path: dist
+
+      - name: Publish distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/
+          attestations: true
+
+  github-release:
+    name: Create GitHub Release
+    needs:
+      - version-check
+      - checksums-and-attest
+      - publish-pypi
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download release assets bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: release-assets
+
+      - name: Extract changelog section for release notes
+        env:
+          VERSION: ${{ needs.version-check.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          lines = Path("CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+          header_re = re.compile(rf"^## \[{re.escape(version)}\] - \d{{4}}-\d{{2}}-\d{{2}}\s*$")
+          start_idx = None
+          for idx, line in enumerate(lines):
+              if header_re.match(line):
+                  start_idx = idx + 1
+                  break
+          if start_idx is None:
+              raise SystemExit(f"Could not find dated CHANGELOG section for {version}")
+
+          section: list[str] = []
+          for line in lines[start_idx:]:
+              if line.startswith("## ["):
+                  break
+              section.append(line)
+
+          notes = "\n".join(section).strip()
+          if not notes:
+              raise SystemExit(f"CHANGELOG section for {version} is empty")
+          Path("/tmp/release-notes.md").write_text(notes + "\n", encoding="utf-8")
+          PY
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" \
+            --title "wargline $TAG" \
+            --notes-file /tmp/release-notes.md \
+            release-assets/*

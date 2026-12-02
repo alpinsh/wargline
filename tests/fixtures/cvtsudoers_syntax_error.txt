@@ -1,0 +1,3 @@
+/tmp/sud3:1:14: syntax error
+ops ALL=(ALL NOPASSWD: ALL
+             ^~~~~~~~~

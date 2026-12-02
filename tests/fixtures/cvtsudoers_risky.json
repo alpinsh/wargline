@@ -1,0 +1,197 @@
+{
+    "Defaults": [
+        {
+            "Options": [
+                {
+                    "env_reset": true
+                }
+            ]
+        },
+        {
+            "Options": [
+                {
+                    "env_reset": false
+                }
+            ]
+        },
+        {
+            "Options": [
+                {
+                    "operation": "list_add",
+                    "env_keep": [
+                        "LD_PRELOAD",
+                        "PYTHONPATH"
+                    ]
+                }
+            ]
+        },
+        {
+            "Binding": [
+                {
+                    "username": "deploy"
+                }
+            ],
+            "Options": [
+                {
+                    "authenticate": false
+                }
+            ]
+        }
+    ],
+    "User_Aliases": {
+        "OPS": [
+            {
+                "username": "ops"
+            },
+            {
+                "username": "backup"
+            }
+        ]
+    },
+    "Command_Aliases": {
+        "WEB": [
+            {
+                "command": "/usr/bin/systemctl restart nginx"
+            }
+        ]
+    },
+    "User_Specs": [
+        {
+            "User_List": [
+                {
+                    "username": "ops"
+                }
+            ],
+            "Host_List": [
+                {
+                    "hostname": "ALL"
+                }
+            ],
+            "Cmnd_Specs": [
+                {
+                    "runasusers": [
+                        {
+                            "username": "ALL"
+                        }
+                    ],
+                    "Options": [
+                        {
+                            "authenticate": false
+                        },
+                        {
+                            "setenv": true
+                        }
+                    ],
+                    "Commands": [
+                        {
+                            "command": "ALL"
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "User_List": [
+                {
+                    "usergroup": "deploy"
+                }
+            ],
+            "Host_List": [
+                {
+                    "hostname": "ALL"
+                }
+            ],
+            "Cmnd_Specs": [
+                {
+                    "runasusers": [
+                        {
+                            "username": "root"
+                        }
+                    ],
+                    "Options": [
+                        {
+                            "authenticate": false
+                        }
+                    ],
+                    "Commands": [
+                        {
+                            "command": "/usr/bin/vim /etc/nginx/*"
+                        },
+                        {
+                            "cmndalias": "WEB"
+                        },
+                        {
+                            "command": "sudoedit /etc/hosts"
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "User_List": [
+                {
+                    "username": "backup"
+                }
+            ],
+            "Host_List": [
+                {
+                    "hostname": "ALL"
+                }
+            ],
+            "Cmnd_Specs": [
+                {
+                    "runasusers": [
+                        {
+                            "username": "root"
+                        }
+                    ],
+                    "Commands": [
+                        {
+                            "command": "/usr/bin/tar"
+                        },
+                        {
+                            "command": "/usr/bin/su",
+                            "negated": true
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "User_List": [
+                {
+                    "useralias": "OPS"
+                }
+            ],
+            "Host_List": [
+                {
+                    "hostname": "ALL"
+                }
+            ],
+            "Cmnd_Specs": [
+                {
+                    "runasusers": [
+                        {
+                            "username": "ALL"
+                        }
+                    ],
+                    "runasgroups": [
+                        {
+                            "usergroup": "ALL"
+                        }
+                    ],
+                    "Options": [
+                        {
+                            "setenv": true
+                        }
+                    ],
+                    "Commands": [
+                        {
+                            "command": "ALL"
+                        }
+                    ]
+                }
+            ]
+        }
+    ]
+}

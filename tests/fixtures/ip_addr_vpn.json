@@ -1,0 +1,39 @@
+[
+  {
+    "ifindex": 1,
+    "ifname": "lo",
+    "flags": ["LOOPBACK", "UP", "LOWER_UP"],
+    "operstate": "UNKNOWN",
+    "addr_info": [
+      {"family": "inet", "local": "127.0.0.1", "prefixlen": 8},
+      {"family": "inet6", "local": "::1", "prefixlen": 128}
+    ]
+  },
+  {
+    "ifindex": 2,
+    "ifname": "eth0",
+    "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"],
+    "operstate": "UP",
+    "addr_info": [
+      {"family": "inet", "local": "192.0.2.10", "prefixlen": 24}
+    ]
+  },
+  {
+    "ifindex": 3,
+    "ifname": "tailscale0",
+    "flags": ["POINTOPOINT", "MULTICAST", "NOARP", "UP", "LOWER_UP"],
+    "operstate": "UNKNOWN",
+    "addr_info": [
+      {"family": "inet", "local": "198.51.100.42", "prefixlen": 32}
+    ]
+  },
+  {
+    "ifindex": 4,
+    "ifname": "wg0",
+    "flags": ["POINTOPOINT", "NOARP", "UP", "LOWER_UP"],
+    "operstate": "UNKNOWN",
+    "addr_info": [
+      {"family": "inet", "local": "203.0.113.10", "prefixlen": 24}
+    ]
+  }
+]

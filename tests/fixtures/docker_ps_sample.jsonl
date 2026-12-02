@@ -1,0 +1,3 @@
+{"ID":"a1b2c3d4e5f6","Image":"postgres:16","Names":"app-db-1","Ports":"0.0.0.0:5432->5432/tcp, [::]:5432->5432/tcp","State":"running","Labels":"com.docker.compose.project.config_files=/srv/app/compose.yaml"}
+{"ID":"b2c3d4e5f607","Image":"redis:7-alpine","Names":"app-cache-1","Ports":"127.0.0.1:6379->6379/tcp","State":"running","Labels":"com.docker.compose.project.config_files=/srv/app/compose.yaml"}
+{"ID":"c3d4e5f60718","Image":"nginx:1.27-alpine","Names":"app-web-1","Ports":"0.0.0.0:8080->80/tcp","State":"running","Labels":"com.docker.compose.project.config_files=/srv/app/compose.yaml"}

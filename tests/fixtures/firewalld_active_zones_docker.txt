@@ -1,0 +1,4 @@
+docker
+  interfaces: docker0 br-0123456789ab
+public
+  interfaces: eth0

@@ -1,0 +1,3 @@
+440 root:root /etc/sudoers
+755 root:root /etc/sudoers.d
+440 root:root /etc/sudoers.d/README
