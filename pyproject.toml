@@ -44,7 +44,7 @@ mcp = [
     "mcp>=2.3,<3",
 ]
 tui = [
-    "textual>=0.80,<2",
+    "textual>=0.80,<9",
 ]
 
 [dependency-groups]
