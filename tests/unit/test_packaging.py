@@ -1,5 +1,6 @@
 import importlib.metadata
 import importlib.resources
+import re
 import subprocess
 import sys
 import tomllib
@@ -149,8 +150,10 @@ def test_integration_dockerfile_does_not_chain_commands_with_or_true() -> None:
 def test_cli_help_version_is_plain_flag_without_bool() -> None:
     res = cli_runner.invoke(cli.app, ["--help"])
     assert res.exit_code == 0, res.output
-    version_lines = [line for line in res.stdout.splitlines() if "--version" in line]
-    assert version_lines, res.stdout
+    # Typer forces colour output when GITHUB_ACTIONS is set, so strip ANSI codes first.
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", res.stdout)
+    version_lines = [line for line in plain.splitlines() if "--version" in line]
+    assert version_lines, plain
     for line in version_lines:
         assert "<bool>" not in line, f"--version should be a plain flag, got: {line!r}"
         assert "BOOLEAN" not in line, f"--version should be a plain flag, got: {line!r}"
@@ -183,8 +186,6 @@ def test_release_packaging_scripts_workflows_and_docs() -> None:
         content = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
         assert content.isascii(), f"{rel_path} must be ASCII"
         assert "\r\n" not in content, f"{rel_path} must use LF line endings"
-
-    assert not (REPO_ROOT / "packaging" / "requirements-binary.txt").exists()
 
     conftest_text = (REPO_ROOT / "tests" / "integration" / "conftest.py").read_text(
         encoding="utf-8"
@@ -276,7 +277,11 @@ def test_lock_command_matches_universal_hash_command() -> None:
     req_in = (REPO_ROOT / "packaging" / "requirements-binary.in").read_text(encoding="utf-8")
     assert expected_cmd in releasing
     assert expected_cmd in req_in
-    assert not (REPO_ROOT / "packaging" / "requirements-binary.txt").exists()
+
+    lock = (REPO_ROOT / "packaging" / "requirements-binary.txt").read_text(encoding="utf-8")
+    assert expected_cmd in lock
+    assert "--hash=sha256:" in lock
+    assert not any(line.startswith("wargline") for line in lock.splitlines())
 
 
 def test_workflows_and_dependabot_pinning_and_hardening() -> None:
