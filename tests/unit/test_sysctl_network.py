@@ -1142,3 +1142,171 @@ def test_ufw_boot_override_default_ipt_sysctl_and_missing_file() -> None:
     )
     ctx_missing = make_test_context(runner=_make_sysctl_runner(COMPLIANT_VALUES), fs=fs_missing)
     assert rule.detect(ctx_missing) is None
+
+
+def _render_base_dropin(*extra_lines: str) -> str:
+    lines = ["# Managed by wargline (system.sysctl_network)"]
+    for target in MANAGED_SYSCTL_TARGETS:
+        lines.append(f"{target.key} = {target.apply_value}")
+    lines.extend(extra_lines)
+    return "\n".join(lines) + "\n"
+
+
+def test_sysctl_plan_carries_over_existing_per_interface_lines_from_dropin() -> None:
+    existing_dropin = _render_base_dropin(
+        "net/ipv4/conf/eth0/send_redirects = 0",
+        "net/ipv6/conf/eth0/accept_redirects = 0",
+    )
+    runtime = dict(COMPLIANT_VALUES)
+    runtime["net.ipv4.conf.all.send_redirects"] = "0"
+    runtime["net.ipv4.conf.all.log_martians"] = "0"
+    runtime["net/ipv4/conf/eth0/send_redirects"] = "0"
+    runtime["net/ipv6/conf/eth0/accept_redirects"] = "0"
+
+    fs = FakeFileSystem(
+        files={
+            SYSCTL_DROPIN_PATH: existing_dropin,
+            "/proc/sys/net/ipv4/conf/eth0/send_redirects": "0\n",
+            "/proc/sys/net/ipv6/conf/eth0/accept_redirects": "0\n",
+        }
+    )
+    ctx = make_test_context(runner=_make_sysctl_runner(runtime), fs=fs)
+    rule = SysctlNetworkRule()
+    finding = rule.detect(ctx)
+    assert finding is not None
+
+    preview = rule.preview(ctx, finding)
+    assert preview.blocked is False
+    diff_lines = preview.file_diffs[0].unified_diff.splitlines()
+    assert not any(line.startswith("-net/ipv4/conf/eth0/") for line in diff_lines)
+    assert not any(line.startswith("-net/ipv6/conf/eth0/") for line in diff_lines)
+    assert ["sysctl", "-n", "net/ipv4/conf/eth0/send_redirects"] in preview.command_argvs
+    assert ["sysctl", "-n", "net/ipv6/conf/eth0/accept_redirects"] in preview.command_argvs
+
+
+def test_sysctl_plan_drops_missing_interface_from_dropin_with_warning() -> None:
+    existing_dropin = _render_base_dropin(
+        "net/ipv4/conf/eth9/send_redirects = 0",
+    )
+    runtime = dict(COMPLIANT_VALUES)
+    runtime["net.ipv4.conf.all.log_martians"] = "0"
+
+    fs = FakeFileSystem(
+        files={
+            SYSCTL_DROPIN_PATH: existing_dropin,
+        }
+    )
+    ctx = make_test_context(runner=_make_sysctl_runner(runtime), fs=fs)
+    rule = SysctlNetworkRule()
+    finding = rule.detect(ctx)
+    assert finding is not None
+
+    preview = rule.preview(ctx, finding)
+    assert preview.blocked is False
+    diff_lines = preview.file_diffs[0].unified_diff.splitlines()
+    assert "-net/ipv4/conf/eth9/send_redirects = 0" in diff_lines
+    assert not any(line.startswith("+net/ipv4/conf/eth9/") for line in diff_lines)
+    assert ["sysctl", "-n", "net/ipv4/conf/eth9/send_redirects"] not in preview.command_argvs
+    assert any(
+        "net/ipv4/conf/eth9/send_redirects" in w and "99-wargline.conf" in w
+        for w in preview.warnings
+    )
+
+
+def test_sysctl_plan_drops_virtual_interface_from_dropin_with_warning() -> None:
+    existing_dropin = _render_base_dropin(
+        "net/ipv4/conf/veth0/send_redirects = 0",
+    )
+    runtime = dict(COMPLIANT_VALUES)
+    runtime["net.ipv4.conf.all.log_martians"] = "0"
+    runtime["net/ipv4/conf/veth0/send_redirects"] = "0"
+
+    fs = FakeFileSystem(
+        files={
+            SYSCTL_DROPIN_PATH: existing_dropin,
+            "/proc/sys/net/ipv4/conf/veth0/send_redirects": "0\n",
+        },
+        dirs={"/sys/devices/virtual/net/veth0"},
+    )
+    ctx = make_test_context(runner=_make_sysctl_runner(runtime), fs=fs)
+    rule = SysctlNetworkRule()
+    finding = rule.detect(ctx)
+    assert finding is not None
+
+    preview = rule.preview(ctx, finding)
+    assert preview.blocked is False
+    diff_lines = preview.file_diffs[0].unified_diff.splitlines()
+    assert "-net/ipv4/conf/veth0/send_redirects = 0" in diff_lines
+    assert not any(line.startswith("+net/ipv4/conf/veth0/") for line in diff_lines)
+    assert ["sysctl", "-n", "net/ipv4/conf/veth0/send_redirects"] not in preview.command_argvs
+    assert any(
+        "net/ipv4/conf/veth0/send_redirects" in w
+        and "99-wargline.conf" in w
+        and "virtual" in w.lower()
+        for w in preview.warnings
+    )
+
+
+def test_sysctl_second_apply_preserves_per_interface_lines_from_first_apply(
+    tmp_path: Path,
+) -> None:
+    wfs = LocalWritableFileSystem(root=tmp_path, enforce_ownership=False)
+    runtime = dict(COMPLIANT_VALUES)
+    runtime["net/ipv4/conf/eth0/send_redirects"] = "1"
+    runtime["net/ipv6/conf/eth0/accept_redirects"] = "1"
+
+    runner = _make_sysctl_runner(runtime, wfs=wfs)
+    safety = LocalSafetyManager(fs=wfs, runner=runner)
+    rule = SysctlNetworkRule()
+
+    # First apply: eth0 is non-compliant, so both eth0 lines are written to 99-wargline.conf.
+    fs1 = FakeFileSystem(
+        files={
+            "/proc/sys/net/ipv4/conf/eth0/send_redirects": "1\n",
+            "/proc/sys/net/ipv6/conf/eth0/accept_redirects": "1\n",
+        }
+    )
+    ctx1 = make_test_context(runner=runner, fs=fs1)
+    finding1 = rule.detect(ctx1)
+    assert finding1 is not None
+    apply1 = rule.apply(ctx1, finding1, safety)
+    assert apply1.success is True, apply1.error
+    assert apply1.snapshot_id is not None
+
+    dropin_after_first = wfs.read_bytes(SYSCTL_DROPIN_PATH).decode("utf-8")
+    assert "net/ipv4/conf/eth0/send_redirects = 0" in dropin_after_first
+    assert "net/ipv6/conf/eth0/accept_redirects = 0" in dropin_after_first
+
+    confirm1 = safety.confirm_snapshot(apply1.snapshot_id, console=True)
+    assert confirm1.success is True, confirm1.error
+
+    # Second apply: eth0 is compliant at runtime, while all.log_martians flipped to 0.
+    runner.run(["sysctl", "-w", "net.ipv4.conf.all.log_martians=0"])
+    fs2 = FakeFileSystem(
+        files={
+            SYSCTL_DROPIN_PATH: dropin_after_first,
+            "/proc/sys/net/ipv4/conf/eth0/send_redirects": "0\n",
+            "/proc/sys/net/ipv6/conf/eth0/accept_redirects": "0\n",
+        }
+    )
+    ctx2 = make_test_context(runner=runner, fs=fs2)
+    finding2 = rule.detect(ctx2)
+    assert finding2 is not None
+
+    preview2 = rule.preview(ctx2, finding2, safety=safety)
+    assert preview2.blocked is False
+    diff_lines = preview2.file_diffs[0].unified_diff.splitlines()
+    assert not any(line.startswith("-net/ipv4/conf/eth0/") for line in diff_lines)
+    assert not any(line.startswith("-net/ipv6/conf/eth0/") for line in diff_lines)
+
+    calls_before_apply2 = len(runner.calls)
+    apply2 = rule.apply(ctx2, finding2, safety)
+    assert apply2.success is True, apply2.error
+
+    apply2_calls = runner.calls[calls_before_apply2:]
+    dropin_after_second = wfs.read_bytes(SYSCTL_DROPIN_PATH).decode("utf-8")
+    assert "net/ipv4/conf/eth0/send_redirects = 0" in dropin_after_second
+    assert "net/ipv6/conf/eth0/accept_redirects = 0" in dropin_after_second
+    assert "net.ipv4.conf.all.log_martians = 1" in dropin_after_second
+    assert ["sysctl", "-n", "net/ipv4/conf/eth0/send_redirects"] in apply2_calls
+    assert ["sysctl", "-n", "net/ipv6/conf/eth0/accept_redirects"] in apply2_calls

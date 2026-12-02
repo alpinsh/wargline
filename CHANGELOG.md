@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `system.sysctl_network`: a second sysctl fix no longer removes per-interface lines that an earlier fix wrote to `/etc/sysctl.d/99-wargline.conf` while the interface still exists and is not virtual, and warns in preview when dropping entries for missing or virtual interfaces.
 - Frozen-build install-path check: when `sys.frozen` is set, validate both the unresolved and resolved executable, `sys._MEIPASS` (e.g. `<install dir>/_internal`), and every parent directory of both, refusing world-writable parents such as `/tmp` one-file extractions.
 
 - `system.sysctl_network`: detect managed sysctl keys overridden to non-compliant values at boot by `ufw` (`/etc/ufw/ufw.conf`, `/etc/default/ufw`, default `/etc/ufw/sysctl.conf`), report them even when runtime values are currently compliant, and warn in preview to update or comment out those lines and run `ufw reload` without editing `ufw`'s file.

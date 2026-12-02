@@ -117,6 +117,28 @@ _IPV6_IFACE_SPECS: tuple[PerInterfaceParamSpec, ...] = (
 
 _SPECIAL_IFACES: frozenset[str] = frozenset({"all", "default", "lo"})
 
+_IFACE_SPEC_BY_KEY: dict[tuple[str, str], PerInterfaceParamSpec] = {
+    (spec.proto, spec.param): spec for spec in (*_IPV4_IFACE_SPECS, *_IPV6_IFACE_SPECS)
+}
+
+
+def _parse_per_interface_sysctl_key(key: str) -> tuple[str, str, str] | None:
+    """Return (proto, iface, param) for a managed per-interface slash-form key."""
+    if "/" not in key:
+        return None
+    parts = key.split("/")
+    if (
+        len(parts) == 5
+        and parts[0] == "net"
+        and parts[1] in {"ipv4", "ipv6"}
+        and parts[2] == "conf"
+        and parts[3]
+        and parts[3] not in _SPECIAL_IFACES
+        and (parts[1], parts[4]) in _IFACE_SPEC_BY_KEY
+    ):
+        return parts[1], parts[3], parts[4]
+    return None
+
 
 def _parse_int(value: str | None, default: int = 0) -> int | None:
     if value is None:
@@ -444,10 +466,37 @@ def compute_desired_sysctl_values(present_values: dict[str, str]) -> dict[str, s
 def compute_desired_sysctl_plan(
     present_values: dict[str, str],
     iface_records: dict[str, dict[str, Any]],
+    *,
+    existing_dropin: str | None = None,
+    dropped_warnings: list[str] | None = None,
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Return (dropin_values, runtime_only_values) covering all, default, and existing ifaces."""
     dropin_values = compute_desired_sysctl_values(present_values)
     runtime_only_values: dict[str, str] = {}
+
+    if existing_dropin:
+        for sysctl_key in parse_sysctl_conf_keys(existing_dropin):
+            if _parse_per_interface_sysctl_key(sysctl_key) is None:
+                continue
+            rec = iface_records.get(sysctl_key)
+            if rec is None:
+                if dropped_warnings is not None:
+                    dropped_warnings.append(
+                        f"dropping {sysctl_key} from {SYSCTL_DROPIN_FILENAME}: "
+                        "interface no longer exists"
+                    )
+                continue
+            if rec.get("is_virtual"):
+                if dropped_warnings is not None:
+                    dropped_warnings.append(
+                        f"dropping {sysctl_key} from {SYSCTL_DROPIN_FILENAME}: interface is virtual"
+                    )
+                continue
+            current_val = str(rec["value"])
+            compliant_set = set(rec.get("compliant_values", []))
+            dropin_values[sysctl_key] = (
+                current_val if current_val in compliant_set else str(rec["apply_value"])
+            )
 
     for sysctl_key, rec in iface_records.items():
         proto = str(rec["proto"])
@@ -465,7 +514,7 @@ def compute_desired_sysctl_plan(
         if effective_after_all not in compliant_set:
             if rec.get("is_virtual"):
                 runtime_only_values[sysctl_key] = str(rec["apply_value"])
-            else:
+            elif sysctl_key not in dropin_values:
                 dropin_values[sysctl_key] = str(rec["apply_value"])
 
     return dropin_values, runtime_only_values
@@ -550,7 +599,12 @@ class SysctlNetworkRule(BaseRule):
         if not non_compliant and not ufw_boot_overrides:
             return None
 
-        dropin_values, _ = compute_desired_sysctl_plan(present_values, iface_records)
+        existing_dropin = ctx.read_file(SYSCTL_DROPIN_PATH)
+        dropin_values, _ = compute_desired_sysctl_plan(
+            present_values,
+            iface_records,
+            existing_dropin=existing_dropin,
+        )
         later_overrides = find_later_sysctl_overrides(
             ctx, managed_keys=set(MANAGED_SYSCTL_KEYS) | set(dropin_values)
         )
@@ -805,11 +859,15 @@ class SysctlNetworkRule(BaseRule):
     ) -> DiffPreview:
         present_values: dict[str, str] = dict(finding.metadata.get("present_values", {}))
         iface_records: dict[str, dict[str, Any]] = dict(finding.metadata.get("iface_records", {}))
+        existing_content = ctx.read_file(SYSCTL_DROPIN_PATH)
+        dropped_warnings: list[str] = []
         desired_values, runtime_only_values = compute_desired_sysctl_plan(
-            present_values, iface_records
+            present_values,
+            iface_records,
+            existing_dropin=existing_content,
+            dropped_warnings=dropped_warnings,
         )
         desired_content = render_sysctl_dropin(desired_values)
-        existing_content = ctx.read_file(SYSCTL_DROPIN_PATH)
         action: FileAction = "modify" if existing_content is not None else "create"
         no_watchdog = allow_no_watchdog or not include_watchdog
 
@@ -823,7 +881,7 @@ class SysctlNetworkRule(BaseRule):
         )
 
         block_reasons: list[str] = []
-        warnings: list[str] = []
+        warnings: list[str] = list(dropped_warnings)
 
         if ctx.is_container:
             reason = ctx.container_reason or "container environment detected"
@@ -930,8 +988,11 @@ class SysctlNetworkRule(BaseRule):
             iface_records: dict[str, dict[str, Any]] = dict(
                 finding.metadata.get("iface_records", {})
             )
+            existing_content = ctx.read_file(SYSCTL_DROPIN_PATH)
             desired_values, runtime_only_values = compute_desired_sysctl_plan(
-                present_values, iface_records
+                present_values,
+                iface_records,
+                existing_dropin=existing_content,
             )
             dropin_content = render_sysctl_dropin(desired_values)
 
