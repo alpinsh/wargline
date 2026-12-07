@@ -16,12 +16,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Language resolution and CLI localization (`i18n.py`, `locales/en.yaml`):**
   - `resolve_cli_lang()` implementing `--lang` > `WARGLINE_LANG` > `LC_ALL` > `LC_MESSAGES` > `LANG` > `en`, UTF-8 codeset filtering, `C`/`POSIX` handling, explicit unknown-locale warnings, and stdout encoding fallback.
   - Locale keys under `cli.*`, `preview.*`, and `status.*` in `locales/en.yaml`, plus catalog parity tests and AST checks covering `status_line` call sites.
+- **Agent integrations (`integrations/hermes/`, `integrations/claude-code/`, `.claude-plugin/`):**
+  - MIT-licensed Hermes Agent skill (`integrations/hermes/wargline/SKILL.md` and `integrations/hermes/LICENSE`) covering read-only MCP setup, narrow sudoers rules, `cronjob` drift checks, and opt-in `--allow-write` approval handoff.
+  - Apache-2.0 Claude Code plugin (`integrations/claude-code/` with `.claude-plugin/plugin.json`, read-only `.mcp.json`, `skills/wargline/SKILL.md`, and `README.md`) plus repository marketplace manifest (`.claude-plugin/marketplace.json`).
 
 ### Changed
 
-- `cli.py` routes all human-facing status lines through `status_line`, passes the resolved language to the TUI wizard, keeps JSON/SARIF/export/audit/MCP outputs English and free of ANSI escapes, and ensures `wargline mcp` never runs environment-based locale resolution.
+- `cli.py` routes all human-facing status lines through `status_line`, passes the resolved language to the TUI wizard, keeps environment-driven locale resolution out of JSON/SARIF/export/audit/MCP outputs and keeps them free of ANSI escapes, and ensures `wargline mcp` never runs environment-based locale resolution.
 - `formatters/text_fmt.py` localizes `format_preview_text` and warnings/errors headers under `preview.*` and adds risk-level, service-restart, session-disruption, and dead-man switch coloring when color is enabled.
 - `--self-test` validates every locale catalog in `locales/` across all required namespaces.
+
+### Fixed
+
+- `wargline scan --format json|sarif`: restored v0.1 behavior so an explicit `--lang` (either global or on `scan`) localizes rule copy in JSON and SARIF reports, environment variables (`WARGLINE_LANG`, `LC_*`, `LANG`) never affect JSON or SARIF, and an explicit unknown locale code falls back to `en` with the warning placed in `report.warnings` instead of printed to the terminal.
 
 ## [0.1.0] - 2026-12-02
 

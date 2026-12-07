@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "wargline": {
+      "command": "sudo",
+      "args": [
+        "-n",
+        "wargline",
+        "mcp"
+      ]
+    }
+  }
+}

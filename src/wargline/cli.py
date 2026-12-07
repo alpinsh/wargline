@@ -465,7 +465,7 @@ def scan(
     ] = None,
     lang: Annotated[
         str | None,
-        typer.Option("--lang", help="Locale code for text scan output (overrides global --lang)."),
+        typer.Option("--lang", help="Locale code for scan output (overrides global --lang)."),
     ] = None,
     redact: Annotated[
         bool,
@@ -483,6 +483,7 @@ def scan(
     """Run read-only hardening checks against the current host."""
     state = _get_cli_state(typer_ctx)
     no_color = state.no_color
+    explicit_lang = lang if lang is not None else state.lang_opt
     if lang is not None:
         resolved_lang, lang_warnings = resolve_cli_lang(lang, os.environ)
     else:
@@ -545,8 +546,12 @@ def scan(
 
     ctx = _build_default_context()
     engine = _build_engine(ctx, registry, include_safety=_is_root())
-    # Machine formats (JSON/SARIF) always stay English regardless of locale settings.
-    scan_lang = resolved_lang if output_format == "text" else DEFAULT_LANG
+    # Machine formats (JSON/SARIF) ignore environment locale variables and only
+    # localize when the user passed --lang explicitly (global or on scan).
+    if output_format == "text":
+        scan_lang = resolved_lang
+    else:
+        scan_lang = explicit_lang if explicit_lang is not None else DEFAULT_LANG
     report = engine.scan(layers=typed_layers, rule_ids=rule, lang=scan_lang, redact=redact)
 
     if output_format == "json":

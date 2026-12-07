@@ -63,6 +63,7 @@ include = [
     "/src",
     "/locales",
     "/integrations",
+    "/.claude-plugin",
     "/tests",
     "/README.md",
     "/LICENSE",

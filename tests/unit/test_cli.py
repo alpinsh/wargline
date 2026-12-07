@@ -1151,15 +1151,23 @@ def test_cli_global_lang_help_scan_override_and_wizard_lang(
     assert en_override.exit_code == 0, en_override.output
     assert "Write an OpenSSH drop-in file" in en_override.stdout
 
-    json_scan = runner_cli.invoke(
-        cli.app, ["--lang", "tr", "scan", "--format", "json", "--rule", "ssh.hardening"]
-    )
+    json_scan = runner_cli.invoke(cli.app, ["scan", "--format", "json", "--rule", "ssh.hardening"])
     assert json_scan.exit_code == 0, json_scan.output
     assert "\x1b[" not in json_scan.stdout
     parsed_json = ScanReport.model_validate_json(json_scan.stdout)
     assert parsed_json.lang == "en"
     assert parsed_json.findings[0].explanation is not None
     assert "OpenSSH drop-in" in parsed_json.findings[0].explanation.remediation_overview
+
+    # Explicit global --lang on JSON localizes rule copy.
+    explicit_json_scan = runner_cli.invoke(
+        cli.app, ["--lang", "tr", "scan", "--format", "json", "--rule", "ssh.hardening"]
+    )
+    assert explicit_json_scan.exit_code == 0, explicit_json_scan.output
+    parsed_explicit = ScanReport.model_validate_json(explicit_json_scan.stdout)
+    assert parsed_explicit.lang == "tr"
+    assert parsed_explicit.findings[0].explanation is not None
+    assert "Düzeltme özeti" in parsed_explicit.findings[0].explanation.remediation_overview
 
     # TUI wizard receives the resolved language.
     captured_langs: list[str] = []
@@ -1229,3 +1237,142 @@ def test_cli_self_test_loads_every_catalog_in_locales_dir(
     res = runner_cli.invoke(cli.app, ["--self-test"])
     assert res.exit_code == 0, res.output
     assert any("en.yaml" in line and "tr.yaml" in line for line in res.stdout.splitlines())
+
+
+def test_cli_machine_formats_localize_only_on_explicit_lang_and_warn_in_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import wargline.i18n as i18n_mod
+
+    i18n_mod.clear_locale_cache()
+    locales_dir = tmp_path / "locales"
+    locales_dir.mkdir()
+    en_text = (Path(__file__).resolve().parents[2] / "locales" / "en.yaml").read_text(
+        encoding="utf-8"
+    )
+    (locales_dir / "en.yaml").write_text(en_text, encoding="utf-8")
+    (locales_dir / "xx.yaml").write_text(
+        "meta:\n  lang: xx\n"
+        "rules:\n"
+        "  ssh_hardening:\n"
+        "    title: 'XX SSH Title'\n"
+        "    risk: 'XX SSH Risk Copy'\n"
+        "    evidence_summary: 'XX Evidence {issue_count}'\n"
+        "    remediation_overview: 'XX Remediation Copy'\n"
+        "    blast_radius: 'XX Blast Radius'\n"
+        "    telemetry_available: >-\n"
+        "      {failed_connections}/{failed_auth_events}/{unique_ips}/{source}\n"
+        "    telemetry_unavailable: 'xx-none ({reason})'\n"
+        "    preflight_ok: 'xx-ok ({users})'\n"
+        "    preflight_blocked: 'xx-blocked ({reason})'\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(i18n_mod, "_find_locales_dir", lambda: locales_dir)
+
+    fake_runner = FakeCommandRunner(
+        responses={
+            ("sshd", "-T"): CommandResult(
+                argv=["sshd", "-T"],
+                returncode=0,
+                stdout=read_fixture("sshd_T_insecure.txt"),
+            ),
+            _JOURNALCTL_CMD: CommandResult(
+                argv=list(_JOURNALCTL_CMD),
+                returncode=0,
+                stdout=read_fixture("journalctl_ssh_24h.txt"),
+            ),
+        }
+    )
+    fake_ctx = make_test_context(
+        runner=fake_runner, fs=_scan_fs(), is_root=False, effective_user="ops", sudo_user=None
+    )
+    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli, "_build_default_context", lambda: fake_ctx)
+    for var in ("WARGLINE_LANG", "LC_ALL", "LC_MESSAGES", "LANG"):
+        monkeypatch.delenv(var, raising=False)
+
+    # Explicit scan --lang xx --format json localizes rule copy.
+    scan_xx_json = runner_cli.invoke(
+        cli.app, ["scan", "--lang", "xx", "--format", "json", "--rule", "ssh.hardening"]
+    )
+    assert scan_xx_json.exit_code == 0, scan_xx_json.output
+    rep_scan_xx = ScanReport.model_validate_json(scan_xx_json.stdout)
+    assert rep_scan_xx.lang == "xx"
+    assert rep_scan_xx.warnings == []
+    assert rep_scan_xx.findings[0].explanation is not None
+    assert rep_scan_xx.findings[0].explanation.remediation_overview == "XX Remediation Copy"
+    assert rep_scan_xx.findings[0].explanation.risk == "XX SSH Risk Copy"
+
+    # Global --lang xx scan --format json localizes rule copy too.
+    global_xx_json = runner_cli.invoke(
+        cli.app, ["--lang", "xx", "scan", "--format", "json", "--rule", "ssh.hardening"]
+    )
+    assert global_xx_json.exit_code == 0, global_xx_json.output
+    rep_global_xx = ScanReport.model_validate_json(global_xx_json.stdout)
+    assert rep_global_xx.lang == "xx"
+    assert rep_global_xx.warnings == []
+    assert rep_global_xx.findings[0].explanation is not None
+    assert rep_global_xx.findings[0].explanation.remediation_overview == "XX Remediation Copy"
+
+    # Explicit scan --lang xx --format sarif localizes SARIF rule copy.
+    scan_xx_sarif = runner_cli.invoke(
+        cli.app, ["scan", "--lang", "xx", "--format", "sarif", "--rule", "ssh.hardening"]
+    )
+    assert scan_xx_sarif.exit_code == 0, scan_xx_sarif.output
+    sarif_xx = json.loads(scan_xx_sarif.stdout)
+    assert sarif_xx["runs"][0]["tool"]["driver"]["rules"][0]["fullDescription"]["text"] == (
+        "XX SSH Risk Copy"
+    )
+
+    # WARGLINE_LANG=xx does not affect JSON or SARIF.
+    monkeypatch.setenv("WARGLINE_LANG", "xx")
+    env_wl_json = runner_cli.invoke(
+        cli.app, ["scan", "--format", "json", "--rule", "ssh.hardening"]
+    )
+    assert env_wl_json.exit_code == 0, env_wl_json.output
+    rep_wl_json = ScanReport.model_validate_json(env_wl_json.stdout)
+    assert rep_wl_json.lang == "en"
+    assert rep_wl_json.findings[0].explanation is not None
+    assert "OpenSSH drop-in" in rep_wl_json.findings[0].explanation.remediation_overview
+
+    env_wl_sarif = runner_cli.invoke(
+        cli.app, ["scan", "--format", "sarif", "--rule", "ssh.hardening"]
+    )
+    assert env_wl_sarif.exit_code == 0, env_wl_sarif.output
+    sarif_wl = json.loads(env_wl_sarif.stdout)
+    sarif_wl_desc = sarif_wl["runs"][0]["tool"]["driver"]["rules"][0]["fullDescription"]["text"]
+    assert "XX SSH Risk Copy" not in sarif_wl_desc
+
+    # LANG=xx_XX.UTF-8 does not affect JSON or SARIF.
+    monkeypatch.delenv("WARGLINE_LANG", raising=False)
+    monkeypatch.setenv("LANG", "xx_XX.UTF-8")
+    env_lang_json = runner_cli.invoke(
+        cli.app, ["scan", "--format", "json", "--rule", "ssh.hardening"]
+    )
+    assert env_lang_json.exit_code == 0, env_lang_json.output
+    rep_lang_json = ScanReport.model_validate_json(env_lang_json.stdout)
+    assert rep_lang_json.lang == "en"
+    assert rep_lang_json.findings[0].explanation is not None
+    assert "OpenSSH drop-in" in rep_lang_json.findings[0].explanation.remediation_overview
+
+    env_lang_sarif = runner_cli.invoke(
+        cli.app, ["scan", "--format", "sarif", "--rule", "ssh.hardening"]
+    )
+    assert env_lang_sarif.exit_code == 0, env_lang_sarif.output
+    sarif_lang = json.loads(env_lang_sarif.stdout)
+    sarif_lang_desc = sarif_lang["runs"][0]["tool"]["driver"]["rules"][0]["fullDescription"]["text"]
+    assert "XX SSH Risk Copy" not in sarif_lang_desc
+
+    # Unknown explicit code (scan or global) -> English plus warning in JSON warnings, not terminal.
+    for argv in (
+        ["scan", "--lang", "zz", "--format", "json", "--rule", "ssh.hardening"],
+        ["--lang", "zz", "scan", "--format", "json", "--rule", "ssh.hardening"],
+    ):
+        unknown_res = runner_cli.invoke(cli.app, argv)
+        assert unknown_res.exit_code == 0, unknown_res.output
+        assert unknown_res.stderr == ""
+        rep_unknown = ScanReport.model_validate_json(unknown_res.stdout)
+        assert rep_unknown.lang == "en"
+        assert any("zz" in w and "en" in w for w in rep_unknown.warnings)
+        assert rep_unknown.findings[0].explanation is not None
+        assert "OpenSSH drop-in" in rep_unknown.findings[0].explanation.remediation_overview

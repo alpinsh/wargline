@@ -181,7 +181,7 @@ Passing `--redact` replaces hostnames, FQDNs (for example `srv01.example.com`), 
 
 ## Language
 
-Terminal messages (CLI status lines, preview output, approval prompts, text scan output, and the TUI wizard) select a locale in this order, first match wins:
+Only English (`en`) ships today. Terminal messages (CLI status lines, preview output, approval prompts, text scan output, and the TUI wizard) select a locale in this order, first match wins:
 
 1. `--lang <code>` (global option; `scan --lang <code>` overrides it for `scan`)
 2. `WARGLINE_LANG`
@@ -194,7 +194,7 @@ From environment variables, `wargline` strips `.codeset` and `@modifier`, lowerc
 
 ANSI status and preview colors are enabled per stream when the target stream is a TTY, and disabled when `NO_COLOR` is non-empty or global `--no-color` is passed. Fixed ASCII tags (`[OK]`, `[WARN]`, `[FAIL]`, `[CRIT]`, `[HIGH]`, `[MED]`, `[LOW]`, `[INFO]`) are always printed.
 
-Machine-consumed outputs always stay English and never contain ANSI escapes: JSON, SARIF, export scripts/playbooks, the MCP audit log, and MCP tool results (unless a tool's own `lang` argument requests otherwise).
+Machine-consumed outputs never follow environment locale variables and never contain ANSI escapes: JSON and SARIF stay English unless `--lang` is passed explicitly, and export scripts/playbooks, the MCP audit log, and MCP tool results stay English (unless a tool's own `lang` argument requests otherwise).
 
 ## Export
 
@@ -285,6 +285,32 @@ sudo wargline approve <request-id> --reject
 
 See [integrations/SKILL.md](integrations/SKILL.md) for agent usage instructions and client configuration examples.
 
+### Hermes Agent
+
+See [integrations/hermes/](integrations/hermes/) (MIT-licensed skill at [integrations/hermes/wargline/SKILL.md](integrations/hermes/wargline/SKILL.md)). Configure the narrow sudoers rule from [Non-root agent setup](#non-root-agent-setup), add the server block to `~/.hermes/config.yaml`, and restart the Hermes gateway:
+
+```yaml
+mcp_servers:
+  wargline:
+    command: "/usr/bin/sudo"
+    args: ["-n", "/opt/wargline/bin/wargline", "mcp"]
+```
+
+### Claude Code
+
+See [integrations/claude-code/](integrations/claude-code/) for the Claude Code plugin (bundled read-only `.mcp.json` and skill). Configure the narrow sudoers rule from [Non-root agent setup](#non-root-agent-setup), then install the plugin:
+
+```sh
+claude plugin marketplace add alpinsh/wargline
+claude plugin install wargline@wargline
+```
+
+Or register the MCP server directly without the plugin:
+
+```sh
+claude mcp add --transport stdio wargline -- sudo -n /opt/wargline/bin/wargline mcp
+```
+
 ## How it differs from Lynis and similar auditors
 
 Those tools report findings; `wargline` also previews, applies, and rolls back a fix with a timer.
@@ -306,4 +332,4 @@ Planned post-0.1 work:
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+`integrations/hermes/` is MIT licensed; everything else is Apache-2.0. See LICENSE and NOTICE.

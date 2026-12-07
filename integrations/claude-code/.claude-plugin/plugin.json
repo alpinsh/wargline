@@ -1,0 +1,19 @@
+{
+  "name": "wargline",
+  "description": "Audit Linux server hardening and preview safe fixes through the wargline MCP server.",
+  "version": "0.1.0",
+  "author": {
+    "name": "alpinsh"
+  },
+  "homepage": "https://github.com/alpinsh/wargline",
+  "repository": "https://github.com/alpinsh/wargline",
+  "license": "Apache-2.0",
+  "keywords": [
+    "linux",
+    "security",
+    "hardening",
+    "audit",
+    "mcp",
+    "ssh"
+  ]
+}

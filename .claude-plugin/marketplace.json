@@ -1,0 +1,12 @@
+{
+  "name": "wargline",
+  "owner": {
+    "name": "alpinsh"
+  },
+  "plugins": [
+    {
+      "name": "wargline",
+      "source": "./integrations/claude-code"
+    }
+  ]
+}

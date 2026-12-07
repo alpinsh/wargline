@@ -154,3 +154,5 @@ For read-only inspection without root, omit `sudo` and `--allow-write`:
   }
 }
 ```
+
+For agent-specific packaging, see [integrations/hermes/wargline/SKILL.md](hermes/wargline/SKILL.md) (Hermes Agent) and [integrations/claude-code/](claude-code/) (Claude Code plugin).

@@ -1,11 +1,15 @@
 import importlib.metadata
 import importlib.resources
+import importlib.util
 import re
+import shutil
 import subprocess
 import sys
+import tarfile
 import tomllib
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from wargline import __version__, cli
@@ -59,7 +63,55 @@ def test_pyproject_packaging_metadata_and_urls() -> None:
 
     sdist_cfg = data["tool"]["hatch"]["build"]["targets"]["sdist"]
     assert "/integrations" in sdist_cfg["include"]
+    assert "/.claude-plugin" in sdist_cfg["include"]
     assert (REPO_ROOT / "integrations" / "SKILL.md").is_file()
+    assert (REPO_ROOT / "integrations" / "hermes" / "LICENSE").is_file()
+    assert (REPO_ROOT / ".claude-plugin" / "marketplace.json").is_file()
+
+
+def test_built_sdist_contains_hermes_license_and_marketplace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sdist_path: Path | None = None
+
+    if importlib.util.find_spec("hatchling") is not None:
+        from hatchling.build import build_sdist
+
+        monkeypatch.chdir(REPO_ROOT)
+        filename = build_sdist(str(tmp_path))
+        sdist_path = tmp_path / filename
+    elif importlib.util.find_spec("build") is not None:
+        proc = subprocess.run(
+            [sys.executable, "-m", "build", "--sdist", "--no-isolation", "--outdir", str(tmp_path)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr or proc.stdout
+        matches = sorted(tmp_path.glob("wargline-*.tar.gz"))
+        assert len(matches) == 1
+        sdist_path = matches[0]
+    elif (uv_bin := shutil.which("uv")) is not None:
+        proc = subprocess.run(
+            [uv_bin, "build", "--sdist", "--out-dir", str(tmp_path)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr or proc.stdout
+        matches = sorted(tmp_path.glob("wargline-*.tar.gz"))
+        assert len(matches) == 1
+        sdist_path = matches[0]
+    else:
+        pytest.skip("hatchling, build, or uv is not installed")
+
+    assert sdist_path is not None and sdist_path.is_file()
+    with tarfile.open(sdist_path, "r:gz") as archive:
+        members = archive.getnames()
+    assert any(name.endswith("/integrations/hermes/LICENSE") for name in members), members
+    assert any(name.endswith("/.claude-plugin/marketplace.json") for name in members), members
 
 
 def test_cli_version_flag_and_module_entrypoint() -> None:
