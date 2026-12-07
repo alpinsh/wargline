@@ -5,6 +5,7 @@ import importlib.metadata
 import os
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal, cast
@@ -51,13 +52,22 @@ from wargline.core.safety import (
     validate_watchdog_timeout,
 )
 from wargline.formatters import (
+    format_high_risk_notice,
     format_json,
     format_preview_json,
     format_preview_text,
     format_sarif,
     format_text,
+    should_show_high_risk_notice,
+    status_line,
 )
-from wargline.i18n import _find_locales_dir, load_locale
+from wargline.i18n import (
+    DEFAULT_LANG,
+    _find_locales_dir,
+    load_locale,
+    resolve_cli_lang,
+    translate,
+)
 
 ScanFormat = Literal["text", "json", "sarif"]
 PreviewFormat = Literal["text", "json"]
@@ -180,7 +190,9 @@ def run_self_test() -> list[str]:
     loaded_locales: list[str] = []
     for loc_path in locale_files:
         catalog = load_locale(loc_path.stem, locales_dir=locales_dir)
-        if not catalog or "rules" not in catalog:
+        if not catalog or not all(
+            ns in catalog for ns in ("rules", "tui", "cli", "preview", "status")
+        ):
             raise RuntimeError(f"locales: failed to load valid catalog {loc_path.name}")
         loaded_locales.append(loc_path.name)
     results.append(f"[OK] locales: {', '.join(loaded_locales)}")
@@ -241,8 +253,28 @@ def _self_test_callback(value: bool) -> None:
         raise typer.Exit(code=0)
 
 
+@dataclass
+class _CliState:
+    lang: str = DEFAULT_LANG
+    lang_opt: str | None = None
+    lang_warnings: list[str] = field(default_factory=list)
+    no_color: bool = False
+
+
+def _get_cli_state(typer_ctx: typer.Context) -> _CliState:
+    if isinstance(typer_ctx.obj, _CliState):
+        return typer_ctx.obj
+    return _CliState()
+
+
+def _emit_lang_warnings(warnings: Sequence[str], *, lang: str, no_color: bool) -> None:
+    for warning in warnings:
+        status_line("warn", "status.raw", lang=lang, no_color=no_color, message=warning)
+
+
 @app.callback()
 def main(
+    typer_ctx: typer.Context,
     version: Annotated[
         bool,
         typer.Option(
@@ -264,9 +296,41 @@ def main(
             metavar="",
         ),
     ] = False,
+    lang: Annotated[
+        str | None,
+        typer.Option(
+            "--lang",
+            help=(
+                "Locale code for CLI output "
+                "(overrides WARGLINE_LANG and system locale; default: en)."
+            ),
+        ),
+    ] = None,
+    no_color: Annotated[
+        bool,
+        typer.Option(
+            "--no-color",
+            help="Disable ANSI colors in terminal output.",
+        ),
+    ] = False,
 ) -> None:
     """wargline command group."""
     del version, self_test
+    if typer_ctx.invoked_subcommand == "mcp":
+        typer_ctx.obj = _CliState(
+            lang=DEFAULT_LANG,
+            lang_opt=None,
+            lang_warnings=[],
+            no_color=no_color,
+        )
+        return
+    resolved_lang, lang_warnings = resolve_cli_lang(lang, os.environ)
+    typer_ctx.obj = _CliState(
+        lang=resolved_lang,
+        lang_opt=lang,
+        lang_warnings=lang_warnings,
+        no_color=no_color,
+    )
 
 
 def _is_root() -> bool:
@@ -282,17 +346,15 @@ def _launch_wizard(
     *,
     watchdog_timeout: int = DEFAULT_WATCHDOG_TIMEOUT,
     allow_no_watchdog: bool = False,
+    lang: str = DEFAULT_LANG,
+    no_color: bool = False,
 ) -> None:
     try:
         import textual  # noqa: F401
 
         from wargline.tui import run_wizard
     except ImportError as exc:
-        typer.echo(
-            "[FAIL] Interactive wizard requires Textual. Install it with: "
-            "pip install 'wargline[tui]'",
-            err=True,
-        )
+        status_line("fail", "cli.fix.wizard_requires_textual", lang=lang, no_color=no_color)
         raise typer.Exit(code=2) from exc
 
     ctx = _build_default_context()
@@ -308,14 +370,22 @@ def _launch_wizard(
         watchdog_timeout=watchdog_timeout,
         allow_no_watchdog=allow_no_watchdog,
     )
-    run_wizard(engine, options=options)
+    run_wizard(engine, options=options, lang=lang)
 
 
-def _require_root(command_name: str) -> None:
+def _require_root(
+    command_name: str,
+    *,
+    lang: str = DEFAULT_LANG,
+    no_color: bool = False,
+) -> None:
     if not _is_root():
-        typer.echo(
-            f"[FAIL] `wargline {command_name}` requires root privileges. Re-run with sudo.",
-            err=True,
+        status_line(
+            "fail",
+            "cli.common.requires_root",
+            lang=lang,
+            no_color=no_color,
+            command=command_name,
         )
         raise typer.Exit(code=1)
 
@@ -377,6 +447,7 @@ def _build_engine(
 
 @app.command()
 def scan(
+    typer_ctx: typer.Context,
     output_format: Annotated[
         str,
         typer.Option("--format", "-f", help="Output format: text, json, sarif."),
@@ -393,9 +464,9 @@ def scan(
         typer.Option("--rule", help="Run only specific rule ID(s) (repeatable)."),
     ] = None,
     lang: Annotated[
-        str,
-        typer.Option("--lang", help="Locale code for rule copy (default: en)."),
-    ] = "en",
+        str | None,
+        typer.Option("--lang", help="Locale code for text scan output (overrides global --lang)."),
+    ] = None,
     redact: Annotated[
         bool,
         typer.Option("--redact", help="Replace host-identifying values with stable placeholders."),
@@ -410,10 +481,22 @@ def scan(
     ] = None,
 ) -> None:
     """Run read-only hardening checks against the current host."""
+    state = _get_cli_state(typer_ctx)
+    no_color = state.no_color
+    if lang is not None:
+        resolved_lang, lang_warnings = resolve_cli_lang(lang, os.environ)
+    else:
+        resolved_lang = state.lang
+        lang_warnings = list(state.lang_warnings)
+
     if output_format not in _VALID_SCAN_FORMATS:
-        typer.echo(
-            f"[FAIL] Unsupported format '{output_format}'. Expected one of: text, json, sarif.",
-            err=True,
+        status_line(
+            "fail",
+            "cli.common.unsupported_format",
+            lang=resolved_lang,
+            no_color=no_color,
+            format=output_format,
+            expected="text, json, sarif",
         )
         raise typer.Exit(code=2)
 
@@ -421,10 +504,13 @@ def scan(
     if layer:
         invalid_layers = [item for item in layer if item not in _VALID_LAYERS]
         if invalid_layers:
-            typer.echo(
-                f"[FAIL] Invalid layer(s): {', '.join(invalid_layers)}. "
-                "Expected one of: access, network, services, system.",
-                err=True,
+            status_line(
+                "fail",
+                "cli.scan.invalid_layers",
+                lang=resolved_lang,
+                no_color=no_color,
+                layers=", ".join(invalid_layers),
+                expected="access, network, services, system",
             )
             raise typer.Exit(code=2)
         typed_layers = [cast(Layer, item) for item in layer]
@@ -433,10 +519,13 @@ def scan(
     if fail_on is not None:
         normalized_fail = fail_on.strip().lower()
         if normalized_fail not in _SEVERITY_RANK:
-            typer.echo(
-                f"[FAIL] Invalid --fail-on severity '{fail_on}'. "
-                f"Expected one of: {', '.join(SEVERITY_ORDER)}.",
-                err=True,
+            status_line(
+                "fail",
+                "cli.scan.invalid_fail_on",
+                lang=resolved_lang,
+                no_color=no_color,
+                severity=fail_on,
+                expected=", ".join(SEVERITY_ORDER),
             )
             raise typer.Exit(code=2)
         typed_fail_on = cast(Severity, normalized_fail)
@@ -445,12 +534,20 @@ def scan(
     if rule:
         missing = [rid for rid in rule if rid not in registry]
         if missing:
-            typer.echo(f"[FAIL] Unknown rule ID(s): {', '.join(missing)}", err=True)
+            status_line(
+                "fail",
+                "cli.common.unknown_rules",
+                lang=resolved_lang,
+                no_color=no_color,
+                rules=", ".join(missing),
+            )
             raise typer.Exit(code=2)
 
     ctx = _build_default_context()
     engine = _build_engine(ctx, registry, include_safety=_is_root())
-    report = engine.scan(layers=typed_layers, rule_ids=rule, lang=lang, redact=redact)
+    # Machine formats (JSON/SARIF) always stay English regardless of locale settings.
+    scan_lang = resolved_lang if output_format == "text" else DEFAULT_LANG
+    report = engine.scan(layers=typed_layers, rule_ids=rule, lang=scan_lang, redact=redact)
 
     if output_format == "json":
         typer.echo(format_json(report))
@@ -458,7 +555,13 @@ def scan(
         rules_map = {r.rule_id: r for r in registry.list_rules()}
         typer.echo(format_sarif(report, rules=rules_map))
     else:
-        typer.echo(format_text(report), nl=False)
+        if lang_warnings:
+            report = report.model_copy(update={"warnings": [*lang_warnings, *report.warnings]})
+        typer.echo(
+            format_text(report, color=False if no_color else None),
+            nl=False,
+            color=True,
+        )
 
     if typed_fail_on is not None:
         threshold = _SEVERITY_RANK[typed_fail_on]
@@ -471,6 +574,7 @@ def scan(
 
 @app.command()
 def fix(
+    typer_ctx: typer.Context,
     rule: Annotated[
         str | None,
         typer.Option("--rule", help="Rule ID to remediate (e.g., ssh.hardening)."),
@@ -506,36 +610,48 @@ def fix(
     ] = False,
 ) -> None:
     """Preview or apply a hardening rule with snapshot and dead-man's switch protection."""
+    state = _get_cli_state(typer_ctx)
+    lang = state.lang
+    no_color = state.no_color
+
     try:
         validate_watchdog_timeout(timeout)
     except ValueError as exc:
-        typer.echo(f"[FAIL] {exc}", err=True)
+        status_line("fail", "status.raw", lang=lang, no_color=no_color, message=str(exc))
         raise typer.Exit(code=2) from exc
 
     if rule is None:
         if not non_interactive and not dry_run and _is_interactive_tty():
-            _launch_wizard(watchdog_timeout=timeout, allow_no_watchdog=no_watchdog)
+            _launch_wizard(
+                watchdog_timeout=timeout,
+                allow_no_watchdog=no_watchdog,
+                lang=lang,
+                no_color=no_color,
+            )
             return
-        typer.echo(
-            "[FAIL] `wargline fix` requires --rule when running non-interactively.",
-            err=True,
-        )
+        _emit_lang_warnings(state.lang_warnings, lang=lang, no_color=no_color)
+        status_line("fail", "cli.fix.requires_rule", lang=lang, no_color=no_color)
         raise typer.Exit(code=2)
 
-    _require_root("fix")
+    _require_root("fix", lang=lang, no_color=no_color)
 
     if output_format not in _VALID_PREVIEW_FORMATS:
-        typer.echo(
-            f"[FAIL] Unsupported format '{output_format}'. Expected one of: text, json.",
-            err=True,
+        status_line(
+            "fail",
+            "cli.common.unsupported_format",
+            lang=lang,
+            no_color=no_color,
+            format=output_format,
+            expected="text, json",
         )
         raise typer.Exit(code=2)
 
     registry = RuleRegistry.discover()
     if rule not in registry:
-        typer.echo(f"[FAIL] Unknown rule ID: {rule}", err=True)
+        status_line("fail", "cli.common.unknown_rule", lang=lang, no_color=no_color, rule_id=rule)
         raise typer.Exit(code=2)
 
+    rule_obj = registry.get(rule)
     ctx = _build_default_context()
     engine = _build_engine(ctx, registry, watchdog_timeout=timeout, include_safety=True)
     options = ApplyOptions(watchdog_timeout=timeout, allow_no_watchdog=no_watchdog)
@@ -543,42 +659,98 @@ def fix(
     if dry_run:
         preview = engine.preview(rule, options)
         if preview is None:
-            typer.echo(f"[OK] Rule '{rule}' is already compliant; no changes needed.")
+            if output_format != "json":
+                _emit_lang_warnings(state.lang_warnings, lang=lang, no_color=no_color)
+            status_line(
+                "ok",
+                "cli.fix.already_compliant",
+                lang=lang,
+                no_color=no_color,
+                rule_id=rule,
+            )
             return
         if output_format == "json":
             typer.echo(format_preview_json(preview))
         else:
-            typer.echo(format_preview_text(preview), nl=False)
+            _emit_lang_warnings(state.lang_warnings, lang=lang, no_color=no_color)
+            typer.echo(
+                format_preview_text(
+                    preview,
+                    blast_radius=rule_obj.blast_radius,
+                    requires_deadman_switch=rule_obj.requires_deadman_switch,
+                    watchdog_timeout=timeout,
+                    lang=lang,
+                    color=False if no_color else None,
+                ),
+                nl=False,
+                color=True,
+            )
         return
 
+    _emit_lang_warnings(state.lang_warnings, lang=lang, no_color=no_color)
+
     if no_watchdog:
+        status_line("warn", "cli.fix.no_watchdog_warning", lang=lang, no_color=no_color)
+
+    if should_show_high_risk_notice(rule_obj.blast_radius):
         typer.echo(
-            "[WARN] --no-watchdog enabled: apply may proceed without an automatic "
-            "systemd rollback timer."
+            format_high_risk_notice(lang=lang, color=False if no_color else None),
+            nl=False,
+            color=True,
         )
 
     try:
         result = engine.apply(rule, options)
     except SafetyError as exc:
-        typer.echo(f"[FAIL] {exc}", err=True)
+        status_line("fail", "status.raw", lang=lang, no_color=no_color, message=str(exc))
         raise typer.Exit(code=1) from exc
 
     if result is None:
-        typer.echo(f"[OK] Rule '{rule}' is already compliant; no changes needed.")
+        status_line("ok", "cli.fix.already_compliant", lang=lang, no_color=no_color, rule_id=rule)
         return
 
     if not result.success:
-        typer.echo(f"[FAIL] {result.error or 'Remediation failed.'}", err=True)
+        if result.error:
+            status_line("fail", "status.raw", lang=lang, no_color=no_color, message=result.error)
+        else:
+            status_line("fail", "cli.fix.remediation_failed", lang=lang, no_color=no_color)
         raise typer.Exit(code=1)
 
     if result.watchdog_unit and result.snapshot_id:
         confirm_cmd = engine.format_command("confirm", result.snapshot_id)
-        typer.echo(f"[OK] Applied {result.rule_id} (snapshot: {result.snapshot_id}).")
-        typer.echo(f"[WARN] Dead-man's switch '{result.watchdog_unit}' armed for {timeout}s.")
-        typer.echo(f"Open a new SSH connection and run `{confirm_cmd}` before the timer expires.")
+        status_line(
+            "ok",
+            "cli.fix.applied",
+            lang=lang,
+            no_color=no_color,
+            rule_id=result.rule_id,
+            snapshot_id=result.snapshot_id,
+        )
+        status_line(
+            "warn",
+            "cli.fix.watchdog_armed",
+            lang=lang,
+            no_color=no_color,
+            unit=result.watchdog_unit,
+            timeout=timeout,
+        )
+        status_line(
+            "warn",
+            "cli.fix.confirm_instruction",
+            lang=lang,
+            no_color=no_color,
+            command=confirm_cmd,
+        )
         return
 
-    typer.echo(f"[OK] Applied {result.rule_id} (snapshot: {result.snapshot_id}).")
+    status_line(
+        "ok",
+        "cli.fix.applied",
+        lang=lang,
+        no_color=no_color,
+        rule_id=result.rule_id,
+        snapshot_id=result.snapshot_id,
+    )
 
 
 def _finalize_approved_request_for_snapshot(
@@ -608,6 +780,7 @@ def _finalize_approved_request_for_snapshot(
 
 @app.command()
 def confirm(
+    typer_ctx: typer.Context,
     snapshot_id: Annotated[
         str,
         typer.Argument(help="Snapshot ID to confirm from a new SSH session."),
@@ -621,17 +794,24 @@ def confirm(
     ] = False,
 ) -> None:
     """Confirm an armed remediation from a new session and disarm the rollback timer."""
-    _require_root("confirm")
+    state = _get_cli_state(typer_ctx)
+    lang = state.lang
+    no_color = state.no_color
+    _emit_lang_warnings(state.lang_warnings, lang=lang, no_color=no_color)
+    _require_root("confirm", lang=lang, no_color=no_color)
 
     ctx = _build_default_context()
     engine = _build_engine(ctx, RuleRegistry.discover(), include_safety=True)
     try:
         result = engine.confirm(snapshot_id, console=console)
     except SafetyError as exc:
-        typer.echo(f"[FAIL] {exc}", err=True)
+        status_line("fail", "status.raw", lang=lang, no_color=no_color, message=str(exc))
         raise typer.Exit(code=1) from exc
     if not result.success:
-        typer.echo(f"[FAIL] {result.error or 'Confirmation failed.'}", err=True)
+        if result.error:
+            status_line("fail", "status.raw", lang=lang, no_color=no_color, message=result.error)
+        else:
+            status_line("fail", "cli.confirm.failed", lang=lang, no_color=no_color)
         raise typer.Exit(code=1)
 
     _finalize_approved_request_for_snapshot(
@@ -639,11 +819,12 @@ def confirm(
         action="confirm",
         final_state="confirmed",
     )
-    typer.echo(f"[OK] {result.message}")
+    status_line("ok", "status.raw", lang=lang, no_color=no_color, message=result.message)
 
 
 @app.command()
 def rollback(
+    typer_ctx: typer.Context,
     snapshot: Annotated[
         str | None,
         typer.Option("--snapshot", help="Snapshot ID to restore."),
@@ -662,45 +843,53 @@ def rollback(
     ] = False,
 ) -> None:
     """Restore a snapshot or list available snapshots."""
-    _require_root("rollback")
+    state = _get_cli_state(typer_ctx)
+    lang = state.lang
+    no_color = state.no_color
+    _emit_lang_warnings(state.lang_warnings, lang=lang, no_color=no_color)
+    _require_root("rollback", lang=lang, no_color=no_color)
 
     ctx = _build_default_context()
     engine = _build_engine(ctx, RuleRegistry.discover(), include_safety=True)
 
     if list_snapshots:
         if snapshot is not None or latest:
-            typer.echo(
-                "[FAIL] --list cannot be combined with --snapshot or --latest.",
-                err=True,
-            )
+            status_line("fail", "cli.rollback.list_conflict", lang=lang, no_color=no_color)
             raise typer.Exit(code=2)
         manifests = engine.list_snapshots()
         if not manifests:
-            typer.echo("No snapshots found.")
+            status_line("info", "cli.rollback.no_snapshots", lang=lang, no_color=no_color)
             return
         for item in manifests:
             unit = item.watchdog_unit or "-"
-            typer.echo(
-                f"{item.snapshot_id}  state={item.state}  rule={item.rule_id}  "
-                f"created={item.created_at.isoformat()}  watchdog={unit}"
+            status_line(
+                "info",
+                "cli.rollback.snapshot_entry",
+                lang=lang,
+                no_color=no_color,
+                snapshot_id=item.snapshot_id,
+                state=item.state,
+                rule_id=item.rule_id,
+                created=item.created_at.isoformat(),
+                watchdog=unit,
             )
         return
 
     if (snapshot is None and not latest) or (snapshot is not None and latest):
-        typer.echo(
-            "[FAIL] Specify exactly one of --snapshot <id>, --latest, or --list.",
-            err=True,
-        )
+        status_line("fail", "cli.rollback.specify_one", lang=lang, no_color=no_color)
         raise typer.Exit(code=2)
 
     try:
         res = engine.rollback(snapshot_id=snapshot, latest=latest, force=force)
     except (SnapshotNotFoundError, SafetyError) as exc:
-        typer.echo(f"[FAIL] {exc}", err=True)
+        status_line("fail", "status.raw", lang=lang, no_color=no_color, message=str(exc))
         raise typer.Exit(code=1) from exc
 
     if not res.success:
-        typer.echo(f"[FAIL] {res.error or 'Rollback failed.'}", err=True)
+        if res.error:
+            status_line("fail", "status.raw", lang=lang, no_color=no_color, message=res.error)
+        else:
+            status_line("fail", "cli.rollback.failed", lang=lang, no_color=no_color)
         raise typer.Exit(code=1)
 
     _finalize_approved_request_for_snapshot(
@@ -708,7 +897,7 @@ def rollback(
         action="rollback",
         final_state="rolled_back",
     )
-    typer.echo(f"[OK] {res.message}")
+    status_line("ok", "status.raw", lang=lang, no_color=no_color, message=res.message)
 
 
 def _write_export_file(path: Path, content: str, *, mode: int, force: bool) -> None:
@@ -723,6 +912,7 @@ def _write_export_file(path: Path, content: str, *, mode: int, force: bool) -> N
 
 @app.command("export")
 def export_cmd(
+    typer_ctx: typer.Context,
     output_format: Annotated[
         str,
         typer.Option("--format", "-f", help="Export format: bash, ansible."),
@@ -748,24 +938,38 @@ def export_cmd(
     ] = False,
 ) -> None:
     """Export host-independent hardening scripts (bash) or playbooks (ansible)."""
+    state = _get_cli_state(typer_ctx)
+    lang = state.lang
+    no_color = state.no_color
+
     if output_format not in VALID_EXPORT_FORMATS:
-        typer.echo(
-            f"[FAIL] Unsupported format '{output_format}'. Expected one of: bash, ansible.",
-            err=True,
+        status_line(
+            "fail",
+            "cli.common.unsupported_format",
+            lang=lang,
+            no_color=no_color,
+            format=output_format,
+            expected="bash, ansible",
         )
         raise typer.Exit(code=2)
 
     try:
         validate_watchdog_timeout(timeout)
     except ValueError as exc:
-        typer.echo(f"[FAIL] {exc}", err=True)
+        status_line("fail", "status.raw", lang=lang, no_color=no_color, message=str(exc))
         raise typer.Exit(code=2) from exc
 
     registry = RuleRegistry.discover()
     if rule:
         missing = [rid for rid in rule if rid not in registry]
         if missing:
-            typer.echo(f"[FAIL] Unknown rule ID(s): {', '.join(missing)}", err=True)
+            status_line(
+                "fail",
+                "cli.common.unknown_rules",
+                lang=lang,
+                no_color=no_color,
+                rules=", ".join(missing),
+            )
             raise typer.Exit(code=2)
 
     engine = Engine.for_export(registry=registry)
@@ -779,21 +983,45 @@ def export_cmd(
         typer.echo(rendered, nl=False)
         return
 
+    _emit_lang_warnings(state.lang_warnings, lang=lang, no_color=no_color)
+
     file_mode = 0o700 if output_format == "bash" else 0o600
     try:
         _write_export_file(output, rendered, mode=file_mode, force=force)
     except FileExistsError as exc:
-        typer.echo(f"[FAIL] {exc}", err=True)
+        status_line(
+            "fail",
+            "cli.export.file_exists",
+            lang=lang,
+            no_color=no_color,
+            path=str(output),
+        )
         raise typer.Exit(code=1) from exc
     except OSError as exc:
-        typer.echo(f"[FAIL] Could not write export file {output}: {exc}", err=True)
+        status_line(
+            "fail",
+            "cli.export.write_failed",
+            lang=lang,
+            no_color=no_color,
+            path=str(output),
+            error=str(exc),
+        )
         raise typer.Exit(code=1) from exc
 
-    typer.echo(f"[OK] Wrote {output_format} export to {output} (mode {file_mode:04o}).")
+    status_line(
+        "ok",
+        "cli.export.wrote_file",
+        lang=lang,
+        no_color=no_color,
+        format=output_format,
+        path=str(output),
+        mode=f"{file_mode:04o}",
+    )
 
 
 @app.command()
 def approve(
+    typer_ctx: typer.Context,
     request_id: Annotated[
         str,
         typer.Argument(help="Request ID created by request_apply."),
@@ -811,37 +1039,42 @@ def approve(
     ] = DEFAULT_WATCHDOG_TIMEOUT,
 ) -> None:
     """Review and approve (or reject) a pending agent apply request in a human terminal."""
+    state = _get_cli_state(typer_ctx)
+    lang = state.lang
+    no_color = state.no_color
+
     try:
         validate_watchdog_timeout(timeout)
     except ValueError as exc:
-        typer.echo(f"[FAIL] {exc}", err=True)
+        status_line("fail", "status.raw", lang=lang, no_color=no_color, message=str(exc))
         raise typer.Exit(code=2) from exc
 
-    _require_root("approve")
+    _emit_lang_warnings(state.lang_warnings, lang=lang, no_color=no_color)
+    _require_root("approve", lang=lang, no_color=no_color)
 
     if not _is_interactive_tty():
-        typer.echo(
-            "[FAIL] `wargline approve` requires an interactive terminal "
-            "(stdin and stdout must be TTYs).",
-            err=True,
-        )
+        status_line("fail", "cli.approve.requires_tty", lang=lang, no_color=no_color)
         raise typer.Exit(code=2)
 
     if os.environ.get(MCP_SERVER_ENV_VAR):
-        typer.echo(
-            "[FAIL] Refusing to run `wargline approve` inside an MCP server environment "
-            f"({MCP_SERVER_ENV_VAR} is set).",
-            err=True,
+        status_line(
+            "fail",
+            "cli.approve.refused_mcp_env",
+            lang=lang,
+            no_color=no_color,
+            env_var=MCP_SERVER_ENV_VAR,
         )
         raise typer.Exit(code=2)
 
     ctx = _build_default_context()
     mcp_ancestor = find_mcp_ancestor_pid(ctx.fs)
     if mcp_ancestor is not None:
-        typer.echo(
-            "[FAIL] Refusing to run `wargline approve`: wargline MCP server "
-            f"(PID {mcp_ancestor}) is an ancestor process.",
-            err=True,
+        status_line(
+            "fail",
+            "cli.approve.refused_mcp_ancestor",
+            lang=lang,
+            no_color=no_color,
+            pid=mcp_ancestor,
         )
         raise typer.Exit(code=2)
 
@@ -854,20 +1087,29 @@ def approve(
         request = store.load_request(request_id, auto_expire=True)
     except (InvalidRequestIdError, RequestNotFoundError) as exc:
         audit.log(tool=action_name, arguments=audit_args, status="refused", request_id=request_id)
-        typer.echo(f"[FAIL] {exc}", err=True)
+        status_line("fail", "status.raw", lang=lang, no_color=no_color, message=str(exc))
         raise typer.Exit(code=1) from exc
 
     if request.state == "expired":
         audit.log(tool=action_name, arguments=audit_args, status="expired", request_id=request_id)
-        typer.echo(f"[FAIL] Request {request_id} has expired.", err=True)
+        status_line(
+            "fail",
+            "cli.approve.request_expired",
+            lang=lang,
+            no_color=no_color,
+            request_id=request_id,
+        )
         raise typer.Exit(code=1)
 
     if request.state != "pending":
         audit.log(tool=action_name, arguments=audit_args, status="refused", request_id=request_id)
-        typer.echo(
-            f"[FAIL] Request {request_id} is in state '{request.state}'; "
-            "only pending requests can be processed.",
-            err=True,
+        status_line(
+            "fail",
+            "cli.approve.request_not_pending",
+            lang=lang,
+            no_color=no_color,
+            request_id=request_id,
+            state=request.state,
         )
         raise typer.Exit(code=1)
 
@@ -876,10 +1118,17 @@ def approve(
             store.mark_rejected(request_id)
         except RequestStateError as exc:
             audit.log(tool="reject", arguments=audit_args, status="failed", request_id=request_id)
-            typer.echo(f"[FAIL] {exc}", err=True)
+            status_line("fail", "status.raw", lang=lang, no_color=no_color, message=str(exc))
             raise typer.Exit(code=1) from exc
         audit.log(tool="reject", arguments=audit_args, status="rejected", request_id=request_id)
-        typer.echo(f"[OK] Rejected request {request_id} for rule {request.rule_id}.")
+        status_line(
+            "ok",
+            "cli.approve.rejected",
+            lang=lang,
+            no_color=no_color,
+            request_id=request_id,
+            rule_id=request.rule_id,
+        )
         return
 
     registry = RuleRegistry.discover()
@@ -887,7 +1136,14 @@ def approve(
         reason = f"Unknown rule ID in request {request_id}: {request.rule_id}"
         store.mark_failed(request_id, reason)
         audit.log(tool="approve", arguments=audit_args, status="failed", request_id=request_id)
-        typer.echo(f"[FAIL] {reason}", err=True)
+        status_line(
+            "fail",
+            "cli.approve.unknown_rule",
+            lang=lang,
+            no_color=no_color,
+            request_id=request_id,
+            rule_id=request.rule_id,
+        )
         raise typer.Exit(code=1)
 
     rule_obj = registry.get(request.rule_id)
@@ -897,7 +1153,7 @@ def approve(
     except SafetyError as exc:
         store.mark_failed(request_id, str(exc))
         audit.log(tool="approve", arguments=audit_args, status="failed", request_id=request_id)
-        typer.echo(f"[FAIL] {exc}", err=True)
+        status_line("fail", "status.raw", lang=lang, no_color=no_color, message=str(exc))
         raise typer.Exit(code=1) from exc
 
     # Verify requested preview_hash against the default-timeout preview from request_apply.
@@ -911,7 +1167,14 @@ def approve(
         )
         store.mark_failed(request_id, reason)
         audit.log(tool="approve", arguments=audit_args, status="failed", request_id=request_id)
-        typer.echo(f"[FAIL] {reason}", err=True)
+        status_line(
+            "fail",
+            "cli.approve.now_compliant",
+            lang=lang,
+            no_color=no_color,
+            rule_id=request.rule_id,
+            request_id=request_id,
+        )
         raise typer.Exit(code=1)
 
     if base_preview.blocked:
@@ -919,7 +1182,16 @@ def approve(
         reason = f"Preview is now blocked ({block_detail})."
         store.mark_failed(request_id, reason)
         audit.log(tool="approve", arguments=audit_args, status="failed", request_id=request_id)
-        typer.echo(f"[FAIL] {reason}", err=True)
+        display_detail = base_preview.block_reason or translate(
+            "cli.approve.preflight_failed", lang=lang
+        )
+        status_line(
+            "fail",
+            "cli.approve.preview_blocked",
+            lang=lang,
+            no_color=no_color,
+            detail=display_detail,
+        )
         raise typer.Exit(code=1)
 
     if base_preview.preview_hash != request.preview_hash:
@@ -930,7 +1202,14 @@ def approve(
         )
         store.mark_failed(request_id, reason)
         audit.log(tool="approve", arguments=audit_args, status="failed", request_id=request_id)
-        typer.echo(f"[FAIL] {reason}", err=True)
+        status_line(
+            "fail",
+            "cli.approve.hash_mismatch",
+            lang=lang,
+            no_color=no_color,
+            requested=request.preview_hash,
+            current=base_preview.preview_hash,
+        )
         raise typer.Exit(code=1)
 
     if timeout != DEFAULT_WATCHDOG_TIMEOUT:
@@ -946,7 +1225,23 @@ def approve(
             )
             store.mark_failed(request_id, reason)
             audit.log(tool="approve", arguments=audit_args, status="failed", request_id=request_id)
-            typer.echo(f"[FAIL] {reason}", err=True)
+            if preview is not None and preview.block_reason:
+                status_line(
+                    "fail",
+                    "status.raw",
+                    lang=lang,
+                    no_color=no_color,
+                    message=preview.block_reason,
+                )
+            else:
+                status_line(
+                    "fail",
+                    "cli.approve.timeout_preview_failed",
+                    lang=lang,
+                    no_color=no_color,
+                    rule_id=request.rule_id,
+                    timeout=timeout,
+                )
             raise typer.Exit(code=1)
         apply_expected_hash = preview.preview_hash
     else:
@@ -959,19 +1254,32 @@ def approve(
             blast_radius=rule_obj.blast_radius,
             requires_deadman_switch=rule_obj.requires_deadman_switch,
             watchdog_timeout=timeout,
+            lang=lang,
+            color=False if no_color else None,
         ),
         nl=False,
+        color=True,
     )
 
+    if should_show_high_risk_notice(rule_obj.blast_radius):
+        typer.echo(
+            format_high_risk_notice(lang=lang, color=False if no_color else None),
+            nl=False,
+            color=True,
+        )
+
     entered = _read_confirmation_line(
-        f"Type '{request.rule_id}' to approve and apply (anything else cancels): "
+        translate("cli.approve.confirm_prompt", lang=lang, rule_id=request.rule_id)
     )
     if entered != request.rule_id:
         audit.log(tool="approve", arguments=audit_args, status="cancelled", request_id=request_id)
-        typer.echo(
-            f"[WARN] Confirmation did not match '{request.rule_id}'; "
-            f"request {request_id} remains pending.",
-            err=True,
+        status_line(
+            "warn",
+            "cli.approve.cancelled",
+            lang=lang,
+            no_color=no_color,
+            rule_id=request.rule_id,
+            request_id=request_id,
         )
         raise typer.Exit(code=1)
 
@@ -984,7 +1292,7 @@ def approve(
     except SafetyError as exc:
         store.mark_failed(request_id, str(exc))
         audit.log(tool="approve", arguments=audit_args, status="failed", request_id=request_id)
-        typer.echo(f"[FAIL] {exc}", err=True)
+        status_line("fail", "status.raw", lang=lang, no_color=no_color, message=str(exc))
         raise typer.Exit(code=1) from exc
 
     if result is None or not result.success:
@@ -993,7 +1301,16 @@ def approve(
         ) or f"Remediation failed for {request.rule_id}."
         store.mark_failed(request_id, reason)
         audit.log(tool="approve", arguments=audit_args, status="failed", request_id=request_id)
-        typer.echo(f"[FAIL] {reason}", err=True)
+        if result is not None and result.error:
+            status_line("fail", "status.raw", lang=lang, no_color=no_color, message=result.error)
+        else:
+            status_line(
+                "fail",
+                "cli.approve.apply_failed",
+                lang=lang,
+                no_color=no_color,
+                rule_id=request.rule_id,
+            )
         raise typer.Exit(code=1)
 
     store.mark_applied(
@@ -1006,16 +1323,44 @@ def approve(
 
     if result.watchdog_unit and result.snapshot_id:
         confirm_cmd = engine.format_command("confirm", result.snapshot_id)
-        typer.echo(f"[OK] Applied {result.rule_id} (snapshot: {result.snapshot_id}).")
-        typer.echo(f"[WARN] Dead-man's switch '{result.watchdog_unit}' armed for {timeout}s.")
-        typer.echo(f"Open a new SSH connection and run `{confirm_cmd}` before the timer expires.")
+        status_line(
+            "ok",
+            "cli.fix.applied",
+            lang=lang,
+            no_color=no_color,
+            rule_id=result.rule_id,
+            snapshot_id=result.snapshot_id,
+        )
+        status_line(
+            "warn",
+            "cli.fix.watchdog_armed",
+            lang=lang,
+            no_color=no_color,
+            unit=result.watchdog_unit,
+            timeout=timeout,
+        )
+        status_line(
+            "warn",
+            "cli.fix.confirm_instruction",
+            lang=lang,
+            no_color=no_color,
+            command=confirm_cmd,
+        )
         return
 
-    typer.echo(f"[OK] Applied {result.rule_id} (snapshot: {result.snapshot_id}).")
+    status_line(
+        "ok",
+        "cli.fix.applied",
+        lang=lang,
+        no_color=no_color,
+        rule_id=result.rule_id,
+        snapshot_id=result.snapshot_id,
+    )
 
 
 @app.command("mcp")
 def mcp_cmd(
+    typer_ctx: typer.Context,
     allow_write: Annotated[
         bool,
         typer.Option(
@@ -1032,20 +1377,19 @@ def mcp_cmd(
     ] = False,
 ) -> None:
     """Start the wargline MCP server over stdio."""
+    state = _get_cli_state(typer_ctx)
+    no_color = state.no_color
+
     try:
         import mcp as _mcp  # noqa: F401
 
         from wargline.mcp.server import run_mcp_stdio_server
     except ImportError as exc:
-        typer.echo(
-            "[FAIL] MCP server requires the mcp extra. Install it with: "
-            "pip install 'wargline[mcp]'",
-            err=True,
-        )
+        status_line("fail", "cli.mcp.requires_extra", lang=DEFAULT_LANG, no_color=no_color)
         raise typer.Exit(code=2) from exc
 
     if allow_write:
-        _require_root("mcp --allow-write")
+        _require_root("mcp --allow-write", lang=DEFAULT_LANG, no_color=no_color)
 
     ctx = _build_default_context()
     registry = RuleRegistry.discover()

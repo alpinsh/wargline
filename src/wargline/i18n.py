@@ -1,3 +1,6 @@
+import os
+import sys
+from collections.abc import Iterator, Mapping
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -5,6 +8,8 @@ from typing import Any
 import yaml
 
 DEFAULT_LANG = "en"
+_ENV_LANG_VARS: tuple[str, ...] = ("WARGLINE_LANG", "LC_ALL", "LC_MESSAGES", "LANG")
+_UTF8_CODESETS: frozenset[str] = frozenset({"utf-8", "utf8"})
 
 
 def _find_locales_dir() -> Path:
@@ -108,3 +113,96 @@ def _lookup_dotted(data: dict[str, Any], key: str) -> str | None:
             return None
         node = node[part]
     return node if isinstance(node, str) else None
+
+
+def _iter_catalog_strings(node: Any) -> Iterator[str]:
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, dict):
+        for value in node.values():
+            yield from _iter_catalog_strings(value)
+
+
+def _can_encode_catalog(catalog: dict[str, Any], encoding: str) -> bool:
+    try:
+        for text in _iter_catalog_strings(catalog):
+            text.encode(encoding)
+    except (UnicodeEncodeError, LookupError):
+        return False
+    return True
+
+
+def _resolve_env_locale(raw: str, *, locales_dir: Path) -> str:
+    cleaned = raw.strip()
+    if not cleaned:
+        return DEFAULT_LANG
+    # Strip @modifier before checking codeset so values like tr_TR.UTF-8@euro parse cleanly.
+    before_modifier, _, _ = cleaned.partition("@")
+    base_part, has_dot, codeset = before_modifier.partition(".")
+    if has_dot and codeset.strip().lower() not in _UTF8_CODESETS:
+        return DEFAULT_LANG
+
+    base = base_part.strip().lower().replace("-", "_")
+    if not base or base in {"c", "posix"}:
+        return DEFAULT_LANG
+    if not all(ch.isalnum() or ch == "_" for ch in base):
+        return DEFAULT_LANG
+
+    candidates = [base]
+    if "_" in base:
+        lang_only = base.split("_", 1)[0]
+        if lang_only and lang_only not in candidates:
+            candidates.append(lang_only)
+
+    for candidate in candidates:
+        if candidate == DEFAULT_LANG:
+            return DEFAULT_LANG
+        if _load_yaml_catalog(str(locales_dir / f"{candidate}.yaml")):
+            return candidate
+    return DEFAULT_LANG
+
+
+def resolve_cli_lang(
+    cli_lang: str | None = None,
+    env: Mapping[str, str] | None = None,
+    *,
+    locales_dir: Path | None = None,
+    output_encoding: str | None = None,
+) -> tuple[str, list[str]]:
+    """Resolve CLI language from --lang and environment, checking stdout encodability.
+
+    Precedence (first non-empty match wins):
+    explicit ``--lang`` > ``WARGLINE_LANG`` > ``LC_ALL`` > ``LC_MESSAGES`` > ``LANG`` > ``en``.
+    """
+    base_dir = locales_dir or _find_locales_dir()
+    active_env = os.environ if env is None else env
+    warnings: list[str] = []
+
+    if cli_lang is not None and cli_lang.strip() != "":
+        chosen, fell_back = resolve_locale(cli_lang, locales_dir=base_dir)
+        if fell_back:
+            warnings.append(f"Unknown locale '{cli_lang}'; falling back to '{chosen}'.")
+    else:
+        chosen = DEFAULT_LANG
+        for var_name in _ENV_LANG_VARS:
+            raw = active_env.get(var_name)
+            if raw is not None and raw.strip() != "":
+                chosen = _resolve_env_locale(raw, locales_dir=base_dir)
+                break
+
+    if chosen != DEFAULT_LANG:
+        encoding = (
+            output_encoding
+            if output_encoding is not None
+            else getattr(sys.stdout, "encoding", None)
+        )
+        if encoding:
+            catalog = load_locale(chosen, locales_dir=base_dir)
+            if not _can_encode_catalog(catalog, encoding):
+                warnings.append(
+                    f"Locale '{chosen}' cannot be encoded with stdout encoding "
+                    f"'{encoding}'; falling back to '{DEFAULT_LANG}'."
+                )
+                chosen = DEFAULT_LANG
+
+    return chosen, warnings

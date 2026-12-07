@@ -179,6 +179,23 @@ Passing `--redact` replaces hostnames, FQDNs (for example `srv01.example.com`), 
 - `2`: CLI usage error (invalid format, layer, rule ID, or severity).
 - `3`: one or more rules raised an error during detection (and exit code is not already `1`).
 
+## Language
+
+Terminal messages (CLI status lines, preview output, approval prompts, text scan output, and the TUI wizard) select a locale in this order, first match wins:
+
+1. `--lang <code>` (global option; `scan --lang <code>` overrides it for `scan`)
+2. `WARGLINE_LANG`
+3. `LC_ALL`
+4. `LC_MESSAGES`
+5. `LANG`
+6. `en` (default)
+
+From environment variables, `wargline` strips `.codeset` and `@modifier`, lowercases the tag, and tries `ll_cc` then `ll` against `locales/`. `C`, `POSIX`, empty values, and non-UTF-8 codesets resolve to `en`. An unknown explicit `--lang` or a stdout encoding that cannot represent the selected catalog falls back to `en` with a warning.
+
+ANSI status and preview colors are enabled per stream when the target stream is a TTY, and disabled when `NO_COLOR` is non-empty or global `--no-color` is passed. Fixed ASCII tags (`[OK]`, `[WARN]`, `[FAIL]`, `[CRIT]`, `[HIGH]`, `[MED]`, `[LOW]`, `[INFO]`) are always printed.
+
+Machine-consumed outputs always stay English and never contain ANSI escapes: JSON, SARIF, export scripts/playbooks, the MCP audit log, and MCP tool results (unless a tool's own `lang` argument requests otherwise).
+
 ## Export
 
 Generate host-independent remediation artifacts without root privileges and without reading local host state:

@@ -1206,3 +1206,192 @@ def test_mcp_fresh_state_per_call_scan_and_preview_hash(tmp_path: Path) -> None:
             assert scan_c["findings"] == []
 
     asyncio.run(asyncio.wait_for(_run(), timeout=ASYNC_TIMEOUT))
+
+
+def test_mcp_ignores_env_locale_and_never_emits_ansi_across_all_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import wargline.i18n as i18n_mod
+    import wargline.mcp.server as mcp_server_mod
+    from wargline.core.engine import Engine
+    from wargline.core.safety import LocalSafetyManager
+
+    i18n_mod.clear_locale_cache()
+    locales_dir = tmp_path / "locales"
+    locales_dir.mkdir()
+    en_text = (Path(__file__).resolve().parents[2] / "locales" / "en.yaml").read_text(
+        encoding="utf-8"
+    )
+    (locales_dir / "en.yaml").write_text(en_text, encoding="utf-8")
+    (locales_dir / "tr.yaml").write_text(
+        en_text.replace("lang: en", "lang: tr", 1)
+        .replace("OpenSSH daemon hardening", "OpenSSH arka plan program\u0131 sertleştirmesi")
+        .replace(
+            "Permissive SSH daemon settings expose remote login",
+            "Gevşek SSH ayarlar\u0131 uzaktan girişi riske atar",
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(i18n_mod, "_find_locales_dir", lambda: locales_dir)
+    monkeypatch.setenv("LANG", "tr_TR.UTF-8")
+    monkeypatch.setenv("WARGLINE_LANG", "tr")
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setenv("CLICOLOR_FORCE", "1")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+
+    # 1. `wargline mcp` CLI entrypoint must NEVER call resolve_cli_lang.
+    def _forbid_resolve(*args: object, **kwargs: object) -> object:
+        raise AssertionError("wargline mcp must not call resolve_cli_lang")
+
+    started: list[bool] = []
+    monkeypatch.setattr(cli, "resolve_cli_lang", _forbid_resolve)
+    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(
+        cli,
+        "_build_default_context",
+        lambda: make_test_context(runner=FakeCommandRunner(), fs=FakeFileSystem()),
+    )
+    monkeypatch.setattr(
+        mcp_server_mod,
+        "run_mcp_stdio_server",
+        lambda *args, **kwargs: started.append(True),
+    )
+    mcp_res = cli_runner.invoke(cli.app, ["mcp"])
+    assert mcp_res.exit_code == 0, mcp_res.output
+    assert started == [True]
+
+    # 2. Every MCP tool result stays English and contains no ANSI escape codes.
+    ssh_runner = FakeCommandRunner(
+        responses={
+            ("sshd", "-T"): CommandResult(
+                argv=["sshd", "-T"],
+                returncode=0,
+                stdout=read_fixture("sshd_T_insecure.txt"),
+            ),
+            (
+                "sshd",
+                "-T",
+                "-C",
+                "user=ops,host=192.0.2.42,addr=192.0.2.42",
+            ): CommandResult(
+                argv=["sshd", "-T", "-C", "user=ops,host=192.0.2.42,addr=192.0.2.42"],
+                returncode=0,
+                stdout=read_fixture("sshd_T_insecure.txt"),
+            ),
+        }
+    )
+    ssh_fs = FakeFileSystem(
+        files={
+            "/etc/ssh/sshd_config": read_fixture("sshd_config_default.txt"),
+            "/home/ops/.ssh/authorized_keys": read_fixture("authorized_keys_valid.txt"),
+            "/lib/systemd/system/ssh.service": "[Unit]\nDescription=OpenSSH\n",
+        },
+        dirs={"/run/systemd/system", "/etc/ssh/sshd_config.d", "/home/ops"},
+        modes={
+            "/home/ops": 0o750,
+            "/home/ops/.ssh": 0o700,
+            "/home/ops/.ssh/authorized_keys": 0o600,
+        },
+        user_homes={"ops": "/home/ops"},
+    )
+    ctx = make_test_context(runner=ssh_runner, fs=ssh_fs)
+    state_root = tmp_path / "state"
+    state_root.mkdir()
+    wfs = LocalWritableFileSystem(root=state_root, enforce_ownership=False)
+    safety = LocalSafetyManager(
+        fs=wfs,
+        runner=ctx.runner,
+        ssh_connection=ctx.host.ssh_connection,
+        session=ctx.host.session,
+    )
+    real_engine = Engine(
+        ctx=ctx,
+        registry=RuleRegistry.discover(),
+        safety=safety,
+        locales_dir=locales_dir,
+    )
+    srv = create_mcp_server(
+        real_engine,
+        allow_write=True,
+        redact=True,
+        request_store=RequestStore(fs=wfs),
+        audit_logger=AuditLogger(root=tmp_path / "audit", enforce_ownership=False),
+    )
+
+    async def _run() -> None:
+        async with Client(srv.server, mode="legacy", read_timeout_seconds=ASYNC_TIMEOUT) as c:
+            scan_raw = _text_of(
+                await asyncio.wait_for(
+                    c.call_tool("scan_system", {"rules": ["ssh.hardening"]}),
+                    timeout=ASYNC_TIMEOUT,
+                )
+            )
+            assert "\x1b[" not in scan_raw
+            scan_doc = json.loads(scan_raw)
+            assert scan_doc["lang"] == "en"
+            assert scan_doc["findings"][0]["explanation"]["lang"] == "en"
+            assert scan_doc["findings"][0]["explanation"]["title"] == "OpenSSH daemon hardening"
+            assert "arka plan program\u0131" not in scan_raw
+
+            explain_raw = _text_of(
+                await asyncio.wait_for(
+                    c.call_tool("explain_rule", {"rule_id": "ssh.hardening"}),
+                    timeout=ASYNC_TIMEOUT,
+                )
+            )
+            assert "\x1b[" not in explain_raw
+            explain_doc = json.loads(explain_raw)
+            assert explain_doc["lang"] == "en"
+            assert explain_doc["title"] == "OpenSSH daemon hardening"
+
+            preview_raw = _text_of(
+                await asyncio.wait_for(
+                    c.call_tool("preview_fix", {"rule_id": "ssh.hardening"}),
+                    timeout=ASYNC_TIMEOUT,
+                )
+            )
+            assert "\x1b[" not in preview_raw
+            preview_doc = json.loads(preview_raw)
+            assert preview_doc["blocked"] is False, preview_doc
+
+            export_raw = _text_of(
+                await asyncio.wait_for(
+                    c.call_tool("export_remediation", {"format": "bash"}),
+                    timeout=ASYNC_TIMEOUT,
+                )
+            )
+            assert "\x1b[" not in export_raw
+
+            snaps_raw = _text_of(
+                await asyncio.wait_for(
+                    c.call_tool("list_snapshots", {}),
+                    timeout=ASYNC_TIMEOUT,
+                )
+            )
+            assert "\x1b[" not in snaps_raw
+
+            req_res = await asyncio.wait_for(
+                c.call_tool(
+                    "request_apply",
+                    {
+                        "rule_id": "ssh.hardening",
+                        "preview_hash": preview_doc["preview_hash"],
+                    },
+                ),
+                timeout=ASYNC_TIMEOUT,
+            )
+            req_raw = _text_of(req_res)
+            assert not req_res.is_error, req_raw
+            assert "\x1b[" not in req_raw
+            req_doc = json.loads(req_raw)
+
+            status_raw = _text_of(
+                await asyncio.wait_for(
+                    c.call_tool("get_request_status", {"request_id": req_doc["request_id"]}),
+                    timeout=ASYNC_TIMEOUT,
+                )
+            )
+            assert "\x1b[" not in status_raw
+
+    asyncio.run(asyncio.wait_for(_run(), timeout=ASYNC_TIMEOUT))

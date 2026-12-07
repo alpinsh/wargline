@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Terminal status levels (`formatters/status.py`):**
+  - `status_line(level, key, *, lang, **kwargs)` for `ok`, `warn`, `fail`, and `info` CLI status output with fixed tags (`[OK]`, `[WARN]`, `[FAIL]`), per-stream TTY color detection (`fail` on stderr, others on stdout), and `NO_COLOR` / `--no-color` support.
+  - Global `--lang` and `--no-color` options on the root `wargline` command (with `scan --lang` overriding the global value for `scan`).
+  - Red framed session-disruption notice (Rich `Panel`, ASCII box when color is off) above the typed confirmation prompt in `approve` and before non-interactive `fix` applies for rules with `disrupts_active_sessions=True` or `risk_level` `high`/`critical`.
+- **Language resolution and CLI localization (`i18n.py`, `locales/en.yaml`):**
+  - `resolve_cli_lang()` implementing `--lang` > `WARGLINE_LANG` > `LC_ALL` > `LC_MESSAGES` > `LANG` > `en`, UTF-8 codeset filtering, `C`/`POSIX` handling, explicit unknown-locale warnings, and stdout encoding fallback.
+  - Locale keys under `cli.*`, `preview.*`, and `status.*` in `locales/en.yaml`, plus catalog parity tests and AST checks covering `status_line` call sites.
+
+### Changed
+
+- `cli.py` routes all human-facing status lines through `status_line`, passes the resolved language to the TUI wizard, keeps JSON/SARIF/export/audit/MCP outputs English and free of ANSI escapes, and ensures `wargline mcp` never runs environment-based locale resolution.
+- `formatters/text_fmt.py` localizes `format_preview_text` and warnings/errors headers under `preview.*` and adds risk-level, service-restart, session-disruption, and dead-man switch coloring when color is enabled.
+- `--self-test` validates every locale catalog in `locales/` across all required namespaces.
+
 ## [0.1.0] - 2026-12-02
 
 ### Added

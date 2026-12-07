@@ -86,3 +86,14 @@ Every security rule lives in a single module under `src/wargline/rules/`.
 4. **Tests:**
    - Add unit tests under `tests/unit/` using `FakeCommandRunner`, `FakeFileSystem`, and `FakeSafetyManager` from `tests/conftest.py`. Unit tests must never touch real `/etc`, `/var`, or `/run`.
    - If the rule affects exports, update golden fixtures under `tests/fixtures/export/` and verify `tests/unit/test_export.py`.
+
+## Adding a language
+
+1. Copy `locales/en.yaml` to `locales/<code>.yaml` (for example `locales/tr.yaml` or `locales/pt_br.yaml`) and set `meta.lang` to `<code>`.
+2. Translate string values only. Keep all YAML keys, placeholder names (`{rule_id}`, `{snapshot_id}`, etc.), literal commands (`sudo wargline confirm <id>`), and rule IDs unchanged. Do not translate status or severity tags (`[OK]`, `[WARN]`, `[FAIL]`).
+3. Run the catalog parity and self-test checks:
+
+```sh
+pytest -q tests/unit/test_i18n.py
+wargline --self-test
+```

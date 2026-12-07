@@ -459,3 +459,83 @@ tui:
   common:
     "yes": "yes"
     "no": "no"
+
+status:
+  raw: "{message}"
+  no_findings: "No findings reported."
+
+preview:
+  header: "Preview: {rule_id} [{status}]"
+  status_ready: "READY"
+  status_blocked: "BLOCKED"
+  block_reason: "Blocked: {reason}"
+  blast_radius_header: "Blast radius:"
+  risk_level_label: "Risk level:"
+  risk_low: "low"
+  risk_medium: "medium"
+  risk_high: "high"
+  risk_critical: "critical"
+  restarts_services_label: "Restarts services:"
+  disrupts_sessions_label: "Disrupts active sessions:"
+  value_yes: "yes"
+  value_no: "no"
+  value_none: "none"
+  watchdog_required: "Watchdog: systemd rollback timer"
+  watchdog_required_timeout: "Watchdog: systemd rollback timer ({timeout}s)"
+  watchdog_not_required: "Watchdog: not required"
+  warnings_header: "Warnings:"
+  errors_header: "Errors:"
+  file_changes_header: "File changes:"
+  commands_header: "Commands:"
+  hash_label: "Preview hash: {preview_hash}"
+
+cli:
+  common:
+    requires_root: "`wargline {command}` requires root privileges. Re-run with sudo."
+    unsupported_format: "Unsupported format '{format}'. Expected one of: {expected}."
+    unknown_rule: "Unknown rule ID: {rule_id}"
+    unknown_rules: "Unknown rule ID(s): {rules}"
+  scan:
+    invalid_layers: "Invalid layer(s): {layers}. Expected one of: {expected}."
+    invalid_fail_on: "Invalid --fail-on severity '{severity}'. Expected one of: {expected}."
+  fix:
+    wizard_requires_textual: "Interactive wizard requires Textual. Install it with: pip install 'wargline[tui]'"
+    requires_rule: "`wargline fix` requires --rule when running non-interactively."
+    already_compliant: "Rule '{rule_id}' is already compliant; no changes needed."
+    no_watchdog_warning: "--no-watchdog enabled: apply may proceed without an automatic systemd rollback timer."
+    remediation_failed: "Remediation failed."
+    applied: "Applied {rule_id} (snapshot: {snapshot_id})."
+    watchdog_armed: "Dead-man's switch '{unit}' armed for {timeout}s."
+    confirm_instruction: "Open a new SSH connection and run `{command}` before the timer expires."
+  confirm:
+    failed: "Confirmation failed."
+  rollback:
+    list_conflict: "--list cannot be combined with --snapshot or --latest."
+    no_snapshots: "No snapshots found."
+    snapshot_entry: "{snapshot_id}  state={state}  rule={rule_id}  created={created}  watchdog={watchdog}"
+    specify_one: "Specify exactly one of --snapshot <id>, --latest, or --list."
+    failed: "Rollback failed."
+  export:
+    file_exists: "Output file already exists: {path}. Pass --force to overwrite."
+    write_failed: "Could not write export file {path}: {error}"
+    wrote_file: "Wrote {format} export to {path} (mode {mode})."
+  approve:
+    requires_tty: "`wargline approve` requires an interactive terminal (stdin and stdout must be TTYs)."
+    refused_mcp_env: "Refusing to run `wargline approve` inside an MCP server environment ({env_var} is set)."
+    refused_mcp_ancestor: "Refusing to run `wargline approve`: wargline MCP server (PID {pid}) is an ancestor process."
+    request_expired: "Request {request_id} has expired."
+    request_not_pending: "Request {request_id} is in state '{state}'; only pending requests can be processed."
+    rejected: "Rejected request {request_id} for rule {rule_id}."
+    unknown_rule: "Unknown rule ID in request {request_id}: {rule_id}"
+    now_compliant: "Rule '{rule_id}' is now compliant and no longer matches request {request_id}."
+    preview_blocked: "Preview is now blocked ({detail})."
+    preflight_failed: "pre-flight check failed"
+    hash_mismatch: "Refusing to apply: preview hash mismatch (requested {requested}, current {current}). System state changed since the request was created."
+    timeout_preview_failed: "Rule '{rule_id}' preview could not be prepared for timeout {timeout}s."
+    high_risk_title: "Session disruption risk"
+    high_risk_notice: "This change may drop the current SSH session. If the confirm step is missed, the rollback timer restores the system."
+    confirm_prompt: "Type '{rule_id}' to approve and apply (anything else cancels): "
+    cancelled: "Confirmation did not match '{rule_id}'; request {request_id} remains pending."
+    apply_failed: "Remediation failed for {rule_id}."
+  mcp:
+    requires_extra: "MCP server requires the mcp extra. Install it with: pip install 'wargline[mcp]'"

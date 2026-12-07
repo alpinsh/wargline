@@ -518,3 +518,218 @@ def test_confirm_and_rollback_update_approved_request_state_and_append_audit_lin
     assert entries2[-1]["tool"] == "rollback"
     assert entries2[-1]["status"] == "rolled_back"
     assert entries2[-1]["request_id"] == req2.request_id
+
+
+def _unattended_upgrades_env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[RequestStore, LocalWritableFileSystem, DiffPreview]:
+    from wargline.core.models import CommandResult as CR
+
+    state: dict[str, bool] = {"written": False}
+
+    def handler(cmd: Sequence[str]) -> CR:
+        argv = list(cmd)
+        if argv == ["dpkg-query", "-W", "-f=${Status}", "unattended-upgrades"]:
+            return CR(argv=argv, returncode=0, stdout="install ok installed")
+        if argv == ["systemctl", "is-enabled", "apt-daily-upgrade.timer"]:
+            return CR(argv=argv, returncode=0, stdout="enabled\n")
+        if argv == ["apt-config", "dump", "APT::Periodic"]:
+            fixture = (
+                "apt_config_dump_periodic_enabled.txt"
+                if state["written"]
+                else "apt_config_dump_periodic_disabled.txt"
+            )
+            return CR(argv=argv, returncode=0, stdout=read_fixture(fixture))
+        return CR(argv=argv, returncode=127, not_found=True)
+
+    fs = FakeFileSystem(
+        files={"/etc/apt/apt.conf.d/20auto-upgrades": 'APT::Periodic::Unattended-Upgrade "0";\n'},
+        dirs={"/etc/apt/apt.conf.d", "/run/systemd/system"},
+    )
+    wfs = LocalWritableFileSystem(root=tmp_path, enforce_ownership=False)
+    real_write = wfs.atomic_write_bytes
+
+    def _tracking_write(path: str, data: bytes, **kwargs: object) -> None:
+        if path.endswith("20auto-upgrades"):
+            state["written"] = True
+        real_write(path, data, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(wfs, "atomic_write_bytes", _tracking_write)
+
+    clk = _Clock()
+    store = RequestStore(fs=wfs, clock=clk)
+    audit = AuditLogger(root=tmp_path / "audit", clock=clk, enforce_ownership=False)
+    runner = FakeCommandRunner(handler=handler)
+    ctx = make_test_context(runner=runner, fs=fs, os_id="ubuntu")
+
+    monkeypatch.delenv(MCP_SERVER_ENV_VAR, raising=False)
+    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli, "_is_interactive_tty", lambda: True)
+    monkeypatch.setattr(cli, "_build_default_context", lambda: ctx)
+    monkeypatch.setattr(cli, "_build_request_store", lambda: store)
+    monkeypatch.setattr(cli, "_build_audit_logger", lambda: audit)
+    monkeypatch.setattr(
+        cli,
+        "_build_safety_manager",
+        lambda c, watchdog_timeout=60: LocalSafetyManager(
+            fs=wfs,
+            runner=c.runner,
+            ssh_connection=c.host.ssh_connection,
+            session=c.host.session,
+            watchdog_timeout=watchdog_timeout,
+            clock=clk,
+        ),
+    )
+
+    eng = Engine(
+        ctx=ctx,
+        registry=RuleRegistry.discover(),
+        safety=LocalSafetyManager(
+            fs=wfs,
+            runner=ctx.runner,
+            ssh_connection=ctx.host.ssh_connection,
+            session=ctx.host.session,
+            clock=clk,
+        ),
+    )
+    preview = eng.preview("system.unattended_upgrades")
+    assert preview is not None
+    return store, wfs, preview
+
+
+def test_approve_shows_framed_notice_for_high_risk_and_session_disrupting_rules_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from wargline.core.models import BlastRadius
+
+    # 1. High-risk rule (ssh.hardening): notice is shown directly above confirmation prompt.
+    high_dir = tmp_path / "high"
+    high_dir.mkdir()
+    store_high, _, _, preview_high, _ = _setup_approve_env(high_dir, monkeypatch)
+    req_high = store_high.create_request(
+        rule_id="ssh.hardening",
+        preview_hash=preview_high.preview_hash,
+        preview_summary=build_preview_summary(preview_high),
+    )
+    res_high = cli_runner.invoke(
+        cli.app,
+        ["--no-color", "approve", req_high.request_id],
+        input="ssh.hardening\n",
+    )
+    assert res_high.exit_code == 0, res_high.output
+    assert "\x1b[" not in res_high.output
+    assert "Session disruption risk" in res_high.stdout
+    normalized_high = " ".join(line.strip("| ").strip() for line in res_high.stdout.splitlines())
+    assert "may drop the current SSH session" in normalized_high
+    assert "rollback timer restores the system" in normalized_high
+    # Framed with ASCII box when color is off, positioned between preview hash and prompt.
+    assert "+-" in res_high.stdout
+    pos_hash = res_high.stdout.index("Preview hash:")
+    pos_notice = res_high.stdout.index("Session disruption risk")
+    pos_prompt = res_high.stdout.index("Type 'ssh.hardening' to approve and apply")
+    assert pos_hash < pos_notice < pos_prompt
+
+    # 2. Low-risk rule (system.unattended_upgrades): notice is NOT shown.
+    low_dir = tmp_path / "low"
+    low_dir.mkdir()
+    store_low, _, preview_low = _unattended_upgrades_env(low_dir, monkeypatch)
+    req_low = store_low.create_request(
+        rule_id="system.unattended_upgrades",
+        preview_hash=preview_low.preview_hash,
+        preview_summary=build_preview_summary(preview_low),
+    )
+    res_low = cli_runner.invoke(
+        cli.app,
+        ["approve", req_low.request_id],
+        input="system.unattended_upgrades\n",
+    )
+    assert res_low.exit_code == 0, res_low.output
+    assert "Session disruption risk" not in res_low.stdout
+    assert "may drop the current SSH session" not in res_low.stdout
+
+    # 3. Medium-risk rule with disrupts_active_sessions=True: notice IS shown.
+    sess_dir = tmp_path / "session_disrupt"
+    sess_dir.mkdir()
+    store_sess, _, preview_sess = _unattended_upgrades_env(sess_dir, monkeypatch)
+    req_sess = store_sess.create_request(
+        rule_id="system.unattended_upgrades",
+        preview_hash=preview_sess.preview_hash,
+        preview_summary=build_preview_summary(preview_sess),
+    )
+    reg = RuleRegistry.discover()
+    low_rule = reg.get("system.unattended_upgrades")
+    monkeypatch.setattr(
+        low_rule,
+        "blast_radius",
+        BlastRadius(
+            restarts_services=[],
+            disrupts_active_sessions=True,
+            risk_level="medium",
+            notes_key="rules.unattended_upgrades.blast_radius",
+        ),
+    )
+    monkeypatch.setattr(RuleRegistry, "discover", classmethod(lambda cls: reg))
+    res_sess = cli_runner.invoke(
+        cli.app,
+        ["approve", req_sess.request_id],
+        input="system.unattended_upgrades\n",
+    )
+    assert res_sess.exit_code == 0, res_sess.output
+    assert "Session disruption risk" in res_sess.stdout
+    assert "may drop the current SSH session" in res_sess.stdout
+
+
+def test_approve_translates_prompt_and_notice_but_requires_exact_rule_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import wargline.i18n as i18n_mod
+
+    i18n_mod.clear_locale_cache()
+    locales_dir = tmp_path / "locales"
+    locales_dir.mkdir()
+    (locales_dir / "en.yaml").write_text(
+        (Path(__file__).resolve().parents[2] / "locales" / "en.yaml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (locales_dir / "tr.yaml").write_text(
+        "meta:\n  lang: tr\n"
+        "cli:\n"
+        "  approve:\n"
+        "    high_risk_title: 'Oturum kesinti riski'\n"
+        "    high_risk_notice: 'Bu değişiklik mevcut SSH oturumunu düşürebilir.'\n"
+        "    confirm_prompt: \"Onaylamak için '{rule_id}' yaz\u0131n: \"\n"
+        "    cancelled: \"'{rule_id}' eşleşmedi; istek {request_id} beklemede kald\u0131.\"\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(i18n_mod, "_find_locales_dir", lambda: locales_dir)
+
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    store, wfs, _, preview, _ = _setup_approve_env(work_dir, monkeypatch)
+    req = store.create_request(
+        rule_id="ssh.hardening",
+        preview_hash=preview.preview_hash,
+        preview_summary=build_preview_summary(preview),
+    )
+
+    # Non-matching confirmation cancels even with translated prompt.
+    wrong = cli_runner.invoke(
+        cli.app,
+        ["--lang", "tr", "approve", req.request_id],
+        input="evet\n",
+    )
+    assert wrong.exit_code == 1
+    assert "Oturum kesinti riski" in wrong.stdout
+    assert "Onaylamak için 'ssh.hardening' yaz\u0131n:" in wrong.stdout
+    assert "beklemede kald\u0131" in wrong.stdout
+    assert not wfs.exists(SSHD_DROPIN_PATH)
+
+    # Exact rule_id still succeeds.
+    ok = cli_runner.invoke(
+        cli.app,
+        ["--lang", "tr", "approve", req.request_id],
+        input="ssh.hardening\n",
+    )
+    assert ok.exit_code == 0, ok.output
+    assert wfs.exists(SSHD_DROPIN_PATH)

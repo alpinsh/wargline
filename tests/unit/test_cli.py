@@ -999,3 +999,233 @@ def test_cli_self_test_fails_when_registry_has_unexpected_extra_rule(
     assert res.exit_code == 1, res.output
     assert "[FAIL]" in res.output
     assert "rules:" in res.output
+
+
+def test_cli_global_no_color_removes_ansi_from_status_lines_and_preview(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import wargline.formatters.text_fmt as text_fmt_mod
+
+    fake_runner = _make_apply_runner()
+    fake_ctx = make_test_context(runner=fake_runner, fs=_scan_fs())
+    wfs = LocalWritableFileSystem(root=tmp_path, enforce_ownership=False)
+
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli, "_build_default_context", lambda: fake_ctx)
+    monkeypatch.setattr(
+        cli,
+        "_build_safety_manager",
+        lambda ctx, watchdog_timeout=60: LocalSafetyManager(
+            fs=wfs,
+            runner=ctx.runner,
+            ssh_connection=ctx.host.ssh_connection,
+            session=ctx.host.session,
+            watchdog_timeout=watchdog_timeout,
+        ),
+    )
+
+    real_resolve = text_fmt_mod._resolve_color
+
+    def _tty_resolve(*, color, is_tty, env, stream=None):  # type: ignore[no-untyped-def]
+        return real_resolve(color=color, is_tty=True, env=env, stream=stream)
+
+    monkeypatch.setattr(text_fmt_mod, "_resolve_color", _tty_resolve)
+    import wargline.formatters.status as status_mod
+
+    monkeypatch.setattr(status_mod, "_resolve_color", _tty_resolve)
+
+    # Without --no-color on a TTY, preview and status lines include ANSI colors.
+    colored_preview = runner_cli.invoke(
+        cli.app, ["fix", "--rule", "ssh.hardening", "--dry-run", "--timeout", "60"]
+    )
+    assert colored_preview.exit_code == 0, colored_preview.output
+    assert "\x1b[" in colored_preview.stdout
+
+    # With --no-color, preview has no ANSI codes.
+    plain_preview = runner_cli.invoke(
+        cli.app, ["--no-color", "fix", "--rule", "ssh.hardening", "--dry-run", "--timeout", "60"]
+    )
+    assert plain_preview.exit_code == 0, plain_preview.output
+    assert "\x1b[" not in plain_preview.output
+    assert "Preview: ssh.hardening [READY]" in plain_preview.stdout
+
+    # With --no-color, error status line has no ANSI codes.
+    plain_fail = runner_cli.invoke(cli.app, ["--no-color", "fix", "--rule", "no.such.rule"])
+    assert plain_fail.exit_code == 2
+    assert "[FAIL]" in plain_fail.output
+    assert "\x1b[" not in plain_fail.output
+
+    # With --no-color, non-interactive apply status lines and high-risk notice have no ANSI codes.
+    plain_apply = runner_cli.invoke(
+        cli.app,
+        ["--no-color", "fix", "--rule", "ssh.hardening", "--non-interactive", "--timeout", "60"],
+    )
+    assert plain_apply.exit_code == 0, plain_apply.output
+    assert "\x1b[" not in plain_apply.output
+    assert "Session disruption risk" in plain_apply.stdout
+    assert "[OK]" in plain_apply.stdout
+    assert "[WARN]" in plain_apply.stdout
+
+
+def test_cli_global_lang_help_scan_override_and_wizard_lang(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import wargline.i18n as i18n_mod
+    import wargline.tui as tui_mod
+
+    i18n_mod.clear_locale_cache()
+    locales_dir = tmp_path / "locales"
+    locales_dir.mkdir()
+    en_text = (Path(__file__).resolve().parents[2] / "locales" / "en.yaml").read_text(
+        encoding="utf-8"
+    )
+    (locales_dir / "en.yaml").write_text(en_text, encoding="utf-8")
+    (locales_dir / "tr.yaml").write_text(
+        "meta:\n  lang: tr\n"
+        "cli:\n"
+        "  common:\n"
+        "    unknown_rule: 'Bilinmeyen kural kimliği: {rule_id}'\n"
+        "preview:\n"
+        "  warnings_header: 'Uyar\u0131lar:'\n"
+        "  errors_header: 'Hatalar:'\n"
+        "rules:\n"
+        "  ssh_hardening:\n"
+        "    title: 'OpenSSH arka plan program\u0131 sertleştirmesi'\n"
+        "    risk: 'Risk'\n"
+        "    evidence_summary: >-\n"
+        "      Özet {issue_count} {settings} {telemetry_summary} {preflight_summary}\n"
+        "    remediation_overview: 'Düzeltme özeti'\n"
+        "    blast_radius: 'Etki alan\u0131'\n"
+        "    telemetry_available: >-\n"
+        "      {failed_connections}/{failed_auth_events}/{unique_ips}/{source}\n"
+        "    telemetry_unavailable: 'yok ({reason})'\n"
+        "    preflight_ok: 'haz\u0131r ({users})'\n"
+        "    preflight_blocked: 'engelli ({reason})'\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(i18n_mod, "_find_locales_dir", lambda: locales_dir)
+
+    # WARGLINE_LANG is documented in --help.
+    help_res = runner_cli.invoke(cli.app, ["--help"])
+    assert help_res.exit_code == 0, help_res.output
+    assert "WARGLINE_LANG" in help_res.stdout
+    assert "--lang" in help_res.stdout
+    assert "--no-color" in help_res.stdout
+
+    # Global --lang localizes CLI status messages.
+    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    bad_rule = runner_cli.invoke(cli.app, ["--lang", "tr", "fix", "--rule", "no.such.rule"])
+    assert bad_rule.exit_code == 2
+    assert "Bilinmeyen kural kimliği: no.such.rule" in bad_rule.output
+
+    # scan --lang overrides global --lang; JSON stays English even under WARGLINE_LANG=tr.
+    fake_runner = FakeCommandRunner(
+        responses={
+            ("sshd", "-T"): CommandResult(
+                argv=["sshd", "-T"],
+                returncode=0,
+                stdout=read_fixture("sshd_T_insecure.txt"),
+            ),
+            _JOURNALCTL_CMD: CommandResult(
+                argv=list(_JOURNALCTL_CMD),
+                returncode=0,
+                stdout=read_fixture("journalctl_ssh_24h.txt"),
+            ),
+        }
+    )
+    fake_ctx = make_test_context(
+        runner=fake_runner, fs=_scan_fs(), is_root=False, effective_user="ops", sudo_user=None
+    )
+    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli, "_build_default_context", lambda: fake_ctx)
+    monkeypatch.setenv("WARGLINE_LANG", "tr")
+
+    tr_scan = runner_cli.invoke(cli.app, ["scan", "--rule", "ssh.hardening"])
+    assert tr_scan.exit_code == 0, tr_scan.output
+    assert "Düzeltme özeti" in tr_scan.stdout
+
+    en_override = runner_cli.invoke(
+        cli.app, ["--lang", "tr", "scan", "--rule", "ssh.hardening", "--lang", "en"]
+    )
+    assert en_override.exit_code == 0, en_override.output
+    assert "Write an OpenSSH drop-in file" in en_override.stdout
+
+    json_scan = runner_cli.invoke(
+        cli.app, ["--lang", "tr", "scan", "--format", "json", "--rule", "ssh.hardening"]
+    )
+    assert json_scan.exit_code == 0, json_scan.output
+    assert "\x1b[" not in json_scan.stdout
+    parsed_json = ScanReport.model_validate_json(json_scan.stdout)
+    assert parsed_json.lang == "en"
+    assert parsed_json.findings[0].explanation is not None
+    assert "OpenSSH drop-in" in parsed_json.findings[0].explanation.remediation_overview
+
+    # TUI wizard receives the resolved language.
+    captured_langs: list[str] = []
+    monkeypatch.setattr(cli, "_is_interactive_tty", lambda: True)
+    monkeypatch.setattr(
+        tui_mod,
+        "run_wizard",
+        lambda engine, options=None, lang="en": captured_langs.append(lang),
+    )
+    wiz_res = runner_cli.invoke(cli.app, ["fix"])
+    assert wiz_res.exit_code == 0, wiz_res.output
+    assert captured_langs == ["tr"]
+
+
+def test_cli_machine_outputs_and_exports_have_no_ansi_when_color_forced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setenv("CLICOLOR_FORCE", "1")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+
+    fake_runner = FakeCommandRunner(
+        responses={
+            ("sshd", "-T"): CommandResult(
+                argv=["sshd", "-T"],
+                returncode=0,
+                stdout=read_fixture("sshd_T_insecure.txt"),
+            ),
+            _JOURNALCTL_CMD: CommandResult(
+                argv=list(_JOURNALCTL_CMD),
+                returncode=0,
+                stdout=read_fixture("journalctl_ssh_24h.txt"),
+            ),
+        }
+    )
+    fake_ctx = make_test_context(
+        runner=fake_runner, fs=_scan_fs(), is_root=False, effective_user="ops", sudo_user=None
+    )
+    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli, "_build_default_context", lambda: fake_ctx)
+
+    for args in (
+        ["scan", "--format", "json", "--rule", "ssh.hardening"],
+        ["scan", "--format", "sarif", "--rule", "ssh.hardening"],
+        ["export", "--format", "bash"],
+        ["export", "--format", "ansible"],
+    ):
+        res = runner_cli.invoke(cli.app, args)
+        assert res.exit_code == 0, res.output
+        assert "\x1b[" not in res.stdout
+
+
+def test_cli_self_test_loads_every_catalog_in_locales_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import wargline.i18n as i18n_mod
+
+    i18n_mod.clear_locale_cache()
+    en_text = (Path(__file__).resolve().parents[2] / "locales" / "en.yaml").read_text(
+        encoding="utf-8"
+    )
+    (tmp_path / "en.yaml").write_text(en_text, encoding="utf-8")
+    (tmp_path / "tr.yaml").write_text(en_text.replace("lang: en", "lang: tr", 1), encoding="utf-8")
+    monkeypatch.setattr(cli, "_find_locales_dir", lambda: tmp_path)
+    monkeypatch.setattr(i18n_mod, "_find_locales_dir", lambda: tmp_path)
+
+    res = runner_cli.invoke(cli.app, ["--self-test"])
+    assert res.exit_code == 0, res.output
+    assert any("en.yaml" in line and "tr.yaml" in line for line in res.stdout.splitlines())

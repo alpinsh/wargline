@@ -1,18 +1,35 @@
+import io
 import json
 import re
+import sys
 from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
 
 from wargline.core.models import (
     BlastRadius,
+    DiffPreview,
     EvidenceItem,
     Explanation,
+    FileDiff,
     Finding,
     HostInfo,
     ScanReport,
     SessionInfo,
 )
 from wargline.core.registry import RuleRegistry
-from wargline.formatters import format_json, format_sarif, format_text
+from wargline.formatters import (
+    format_high_risk_notice,
+    format_json,
+    format_preview_json,
+    format_preview_text,
+    format_sarif,
+    format_text,
+    render_status_line,
+    status_line,
+)
+from wargline.i18n import clear_locale_cache
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
@@ -281,3 +298,333 @@ def test_sarif_formatter_structure_locations_logical_locations_and_notifications
     clean_doc = json.loads(format_sarif(clean_errors_report, rules=rules_map))
     assert clean_doc["runs"][0]["invocations"][0]["executionSuccessful"] is True
     assert clean_doc["runs"][0]["invocations"][0]["toolExecutionNotifications"] == []
+
+
+class _FakeTtyBuffer(io.StringIO):
+    def __init__(self, *, tty: bool) -> None:
+        super().__init__()
+        self._tty = tty
+
+    def isatty(self) -> bool:
+        return self._tty
+
+
+def test_status_line_levels_color_forced_and_no_color() -> None:
+    expected_ansi = {
+        "ok": ("\x1b[32m", "[OK]"),
+        "warn": ("\x1b[33m", "[WARN]"),
+        "fail": ("\x1b[31m", "[FAIL]"),
+    }
+
+    for level, (ansi_prefix, tag) in expected_ansi.items():
+        buf_color = _FakeTtyBuffer(tty=False)
+        out_color = status_line(
+            level,  # type: ignore[arg-type]
+            "status.raw",
+            lang="en",
+            color=True,
+            env={},
+            stream=buf_color,
+            message="status check",
+        )
+        assert out_color == buf_color.getvalue()
+        assert ansi_prefix in out_color
+        assert tag in out_color
+        assert "status check" in out_color
+
+        buf_no_color = _FakeTtyBuffer(tty=True)
+        out_no_color = status_line(
+            level,  # type: ignore[arg-type]
+            "status.raw",
+            lang="en",
+            color=True,
+            env={"NO_COLOR": "1"},
+            stream=buf_no_color,
+            message="status check",
+        )
+        assert "\x1b[" not in out_no_color
+        assert tag in out_no_color
+        assert "status check" in out_no_color
+
+    # info level has no tag and uses default color (no ANSI escapes).
+    info_buf = _FakeTtyBuffer(tty=True)
+    info_out = status_line(
+        "info",
+        "cli.rollback.no_snapshots",
+        lang="en",
+        color=True,
+        env={},
+        stream=info_buf,
+    )
+    assert "\x1b[" not in info_out
+    assert "[OK]" not in info_out
+    assert "[WARN]" not in info_out
+    assert "[FAIL]" not in info_out
+    assert "No snapshots found." in info_out
+
+
+def test_status_line_decides_color_independently_per_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tty_stdout = _FakeTtyBuffer(tty=True)
+    pipe_stderr = _FakeTtyBuffer(tty=False)
+    monkeypatch.setattr(sys, "stdout", tty_stdout)
+    monkeypatch.setattr(sys, "stderr", pipe_stderr)
+    monkeypatch.delenv("NO_COLOR", raising=False)
+
+    status_line("ok", "cli.fix.already_compliant", lang="en", rule_id="ssh.hardening")
+    status_line("warn", "cli.fix.no_watchdog_warning", lang="en")
+    status_line("fail", "cli.confirm.failed", lang="en")
+
+    stdout_text = tty_stdout.getvalue()
+    stderr_text = pipe_stderr.getvalue()
+    assert "\x1b[32m" in stdout_text
+    assert "\x1b[33m" in stdout_text
+    assert "[OK]" in stdout_text
+    assert "[WARN]" in stdout_text
+    assert "[FAIL]" in stderr_text
+    assert "\x1b[" not in stderr_text
+
+
+def test_format_preview_text_colors_localization_and_high_risk_notice(tmp_path: Path) -> None:
+    clear_locale_cache()
+    preview_ready = DiffPreview(
+        rule_id="ssh.hardening",
+        blocked=False,
+        file_diffs=[
+            FileDiff(
+                path="/etc/ssh/sshd_config.d/00-wargline.conf",
+                action="create",
+                unified_diff=(
+                    "--- /dev/null\n"
+                    "+++ /etc/ssh/sshd_config.d/00-wargline.conf\n"
+                    "+PermitRootLogin no"
+                ),
+            )
+        ],
+        commands=["sshd -t", "systemctl try-reload-or-restart ssh"],
+        warnings=["Lowering MaxAuthTries to 3"],
+        preview_hash="a" * 64,
+    )
+    high_blast = BlastRadius(
+        restarts_services=["sshd"],
+        disrupts_active_sessions=True,
+        risk_level="high",
+        notes_key="rules.ssh_hardening.blast_radius",
+    )
+    colored = format_preview_text(
+        preview_ready,
+        blast_radius=high_blast,
+        requires_deadman_switch=True,
+        watchdog_timeout=60,
+        color=True,
+        env={},
+    )
+    # READY header green, risk red, services yellow, disrupts_sessions red, watchdog yellow.
+    assert "\x1b[1;32m" in colored
+    assert "\x1b[31mhigh\x1b[0m" in colored
+    assert "\x1b[33msshd\x1b[0m" in colored
+    assert "\x1b[31myes\x1b[0m" in colored
+    assert "\x1b[33mWatchdog: systemd rollback timer (60s)\x1b[0m" in colored
+
+    # Low risk, no services, no session disruption, no watchdog -> low green, none/no plain.
+    low_blast = BlastRadius(
+        restarts_services=[],
+        disrupts_active_sessions=False,
+        risk_level="low",
+        notes_key="rules.unattended_upgrades.blast_radius",
+    )
+    colored_low = format_preview_text(
+        preview_ready,
+        blast_radius=low_blast,
+        requires_deadman_switch=False,
+        color=True,
+        env={},
+    )
+    assert "\x1b[32mlow\x1b[0m" in colored_low
+    assert "Restarts services: none" in colored_low
+    assert "Disrupts active sessions: no" in colored_low
+    assert "Watchdog: not required" in colored_low
+
+    # Medium risk -> yellow; critical risk -> red; blocked header -> bold red.
+    med_blast = BlastRadius(risk_level="medium", notes_key="stub")
+    crit_blast = BlastRadius.model_construct(
+        restarts_services=[],
+        disrupts_active_sessions=False,
+        risk_level="critical",
+        notes_key="stub",
+    )
+    blocked_preview = preview_ready.model_copy(
+        update={"blocked": True, "block_reason": "No authorized_keys found."}
+    )
+    colored_med = format_preview_text(blocked_preview, blast_radius=med_blast, color=True, env={})
+    assert "\x1b[1;31m" in colored_med
+    assert "\x1b[33mmedium\x1b[0m" in colored_med
+    assert "\x1b[31m[FAIL]\x1b[0m" in colored_med
+    colored_crit = format_preview_text(preview_ready, blast_radius=crit_blast, color=True, env={})
+    assert "\x1b[31mcritical\x1b[0m" in colored_crit
+
+    # NO_COLOR removes all ANSI codes from preview and renders ASCII box for high-risk notice.
+    plain = format_preview_text(
+        preview_ready,
+        blast_radius=high_blast,
+        requires_deadman_switch=True,
+        watchdog_timeout=60,
+        color=True,
+        env={"NO_COLOR": "1"},
+    )
+    assert "\x1b[" not in plain
+    notice_colored = format_high_risk_notice(color=True, env={})
+    assert "\x1b[31m" in notice_colored
+    assert "SSH session" in notice_colored
+    notice_plain = format_high_risk_notice(color=False, env={})
+    assert "\x1b[" not in notice_plain
+    assert "+-" in notice_plain
+    assert "|" in notice_plain
+
+    # Localized preview using a temporary catalog.
+    (tmp_path / "en.yaml").write_text(
+        (Path(__file__).resolve().parents[2] / "locales" / "en.yaml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (tmp_path / "tr.yaml").write_text(
+        "meta:\n  lang: tr\n"
+        "preview:\n"
+        "  header: 'Önizleme: {rule_id} [{status}]'\n"
+        "  status_ready: 'HAZIR'\n"
+        "  blast_radius_header: 'Etki alan\u0131:'\n"
+        "  risk_level_label: 'Risk düzeyi:'\n"
+        "  risk_high: 'yüksek'\n"
+        "  restarts_services_label: 'Yeniden başlat\u0131lan servisler:'\n"
+        "  disrupts_sessions_label: 'Aktif oturumlar\u0131 keser:'\n"
+        "  value_yes: 'evet'\n"
+        "  watchdog_required_timeout: >-\n"
+        "    Gözcü: systemd geri alma zamanlay\u0131c\u0131s\u0131 ({timeout}s)\n",
+        encoding="utf-8",
+    )
+    tr_out = format_preview_text(
+        preview_ready,
+        blast_radius=high_blast,
+        requires_deadman_switch=True,
+        watchdog_timeout=60,
+        lang="tr",
+        locales_dir=tmp_path,
+        color=False,
+        env={},
+    )
+    assert "Önizleme: ssh.hardening [HAZIR]" in tr_out
+    assert "Etki alan\u0131:" in tr_out
+    assert "Risk düzeyi: yüksek" in tr_out
+    assert "Aktif oturumlar\u0131 keser: evet" in tr_out
+
+
+def test_turkish_long_text_at_width_80_never_splits_status_tags(tmp_path: Path) -> None:
+    clear_locale_cache()
+    long_tr = (
+        "Çok uzun bir Türkçe yap\u0131land\u0131rma bildirimi: ş ğ \u0131 İ ç ö ü Ş Ğ Ç Ö Ü "
+        "karakterleriyle sunucu güvenlik sertleştirme işlemi doğruland\u0131 ve geri alma "
+        "zamanlay\u0131c\u0131s\u0131 etkinleştirildi."
+    )
+    (tmp_path / "en.yaml").write_text(
+        (Path(__file__).resolve().parents[2] / "locales" / "en.yaml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (tmp_path / "tr.yaml").write_text(
+        "meta:\n  lang: tr\n"
+        "status:\n"
+        "  raw: '{message}'\n"
+        f"  no_findings: '{long_tr}'\n"
+        "preview:\n"
+        "  header: 'Önizleme: {rule_id} [{status}]'\n"
+        "  status_blocked: 'ENGELLENDİ'\n"
+        "  block_reason: 'Engel nedeni: {reason}'\n"
+        "  warnings_header: 'Uyar\u0131lar:'\n"
+        "  errors_header: 'Hatalar:'\n"
+        "  hash_label: 'Önizleme özeti: {preview_hash}'\n",
+        encoding="utf-8",
+    )
+
+    known_tags = ("[OK]", "[WARN]", "[FAIL]", "[CRIT]", "[HIGH]", "[MED]", "[LOW]", "[INFO]")
+
+    for use_color in (True, False):
+        for level, tag in (("ok", "[OK]"), ("warn", "[WARN]"), ("fail", "[FAIL]")):
+            rendered = render_status_line(
+                level,  # type: ignore[arg-type]
+                "status.raw",
+                lang="tr",
+                locales_dir=tmp_path,
+                color=use_color,
+                width=80,
+                env={},
+                message=long_tr,
+            )
+            plain_lines = [_ANSI_ESCAPE_RE.sub("", line) for line in rendered.splitlines()]
+            assert plain_lines[0].startswith(f"{tag} ")
+            assert all(len(line) <= 80 for line in plain_lines)
+            joined = " ".join(plain_lines)
+            for ch in ("ş", "ğ", "\u0131", "İ", "ç", "ö", "ü"):
+                assert ch in joined
+
+        preview = DiffPreview(
+            rule_id="ssh.hardening",
+            blocked=True,
+            block_reason=long_tr,
+            warnings=[long_tr],
+            preview_hash="b" * 64,
+        )
+        preview_out = format_preview_text(
+            preview,
+            lang="tr",
+            locales_dir=tmp_path,
+            color=use_color,
+            width=80,
+            env={},
+        )
+        for raw_line in preview_out.splitlines():
+            clean_line = _ANSI_ESCAPE_RE.sub("", raw_line)
+            assert len(clean_line) <= 80
+            stripped = clean_line.lstrip()
+            if stripped.startswith("["):
+                assert any(stripped.startswith(t) for t in known_tags), (
+                    f"Split or malformed tag on line: {clean_line!r}"
+                )
+
+        report = _sample_report().model_copy(
+            update={
+                "lang": "tr",
+                "findings": [],
+                "warnings": [long_tr],
+                "errors": {"ssh.hardening": long_tr},
+            }
+        )
+        text_out = format_text(
+            report,
+            color=use_color,
+            width=80,
+            env={},
+            locales_dir=tmp_path,
+        )
+        for raw_line in text_out.splitlines():
+            clean_line = _ANSI_ESCAPE_RE.sub("", raw_line)
+            assert len(clean_line) <= 80
+            stripped = clean_line.lstrip()
+            if stripped.startswith("["):
+                assert any(stripped.startswith(t) for t in known_tags), (
+                    f"Split or malformed tag on line: {clean_line!r}"
+                )
+
+
+def test_json_preview_json_and_sarif_contain_no_ansi_when_color_forced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setenv("CLICOLOR_FORCE", "1")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+
+    report = _sample_report()
+    rules_map = {r.rule_id: r for r in RuleRegistry.discover().list_rules()}
+    preview = DiffPreview(rule_id="ssh.hardening", blocked=False, preview_hash="c" * 64)
+
+    assert "\x1b[" not in format_json(report)
+    assert "\x1b[" not in format_preview_json(preview)
+    assert "\x1b[" not in format_sarif(report, rules=rules_map)
