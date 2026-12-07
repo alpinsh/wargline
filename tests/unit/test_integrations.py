@@ -192,7 +192,11 @@ def test_claude_code_manifests_mcp_config_and_skill() -> None:
     assert entry["name"] == plugin["name"] == "wargline"
     assert (REPO_ROOT / entry["source"]).resolve() == CLAUDE_DIR.resolve()
 
-    assert plugin["version"] == pkg_version
+    # Claude Code expects semver; the plugin carries the release version without the
+    # PEP 440 pre-release suffix (0.2.0rc1 -> 0.2.0).
+    base_version = re.match(r"\d+\.\d+\.\d+", pkg_version)
+    assert base_version is not None
+    assert plugin["version"] == base_version.group(0)
     assert plugin["license"] == "Apache-2.0"
     assert plugin["author"]["name"] == "alpinsh"
     assert plugin["homepage"] == "https://github.com/alpinsh/wargline"

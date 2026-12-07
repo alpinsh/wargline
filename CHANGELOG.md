@@ -25,10 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cli.py` routes all human-facing status lines through `status_line`, passes the resolved language to the TUI wizard, keeps environment-driven locale resolution out of JSON/SARIF/export/audit/MCP outputs and keeps them free of ANSI escapes, and ensures `wargline mcp` never runs environment-based locale resolution.
 - `formatters/text_fmt.py` localizes `format_preview_text` and warnings/errors headers under `preview.*` and adds risk-level, service-restart, session-disruption, and dead-man switch coloring when color is enabled.
 - `--self-test` validates every locale catalog in `locales/` across all required namespaces.
+- Dependency ranges: `rich>=13.7,<16` (was `<15`) and the `[tui]` extra `textual>=1.0,<9` (was `>=0.80,<2`). The binary build lock moves to `rich` 15.0.0 and `textual` 8.2.8.
 
 ### Fixed
 
 - `wargline scan --format json|sarif`: restored v0.1 behavior so an explicit `--lang` (either global or on `scan`) localizes rule copy in JSON and SARIF reports, environment variables (`WARGLINE_LANG`, `LC_*`, `LANG`) never affect JSON or SARIF, and an explicit unknown locale code falls back to `en` with the warning placed in `report.warnings` instead of printed to the terminal.
+- Claude Code plugin version: `plugin.json` carries the release version without the PEP 440 pre-release suffix, because Claude Code expects semver.
 
 ## [0.1.0] - 2026-12-02
 

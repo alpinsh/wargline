@@ -13,7 +13,7 @@ uv pip compile packaging/requirements-binary.in --universal --python-version 3.1
 
 ## 1. TestPyPI dry run (pre-release)
 
-1. Set a pre-release version (for example `0.1.0rc1`) in `pyproject.toml`, `src/wargline/__init__.py`, and `integrations/claude-code/.claude-plugin/plugin.json`.
+1. Set a pre-release version (for example `0.1.0rc1`) in `pyproject.toml` and `src/wargline/__init__.py`, and the release version without the suffix (`0.1.0`) in `integrations/claude-code/.claude-plugin/plugin.json`; Claude Code expects semver there.
 2. Commit and push to `main`.
 3. Trigger `.github/workflows/release.yml` manually (`workflow_dispatch`). This runs version validation, CI, distribution builds, Linux binary builds (`amd64` and `arm64`), container smoke tests, integration scenario 4, pipx smoke test, checksums/attestations, and publishes to TestPyPI only (no GitHub Release).
 4. Install and verify the TestPyPI package in a clean virtual environment:
