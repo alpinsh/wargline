@@ -1,4 +1,5 @@
 import json
+import re
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -1109,9 +1110,11 @@ def test_cli_global_lang_help_scan_override_and_wizard_lang(
     # WARGLINE_LANG is documented in --help.
     help_res = runner_cli.invoke(cli.app, ["--help"])
     assert help_res.exit_code == 0, help_res.output
-    assert "WARGLINE_LANG" in help_res.stdout
-    assert "--lang" in help_res.stdout
-    assert "--no-color" in help_res.stdout
+    # Typer forces color under GITHUB_ACTIONS, so strip ANSI before matching option names.
+    help_text = re.sub(r"\x1b\[[0-9;]*m", "", help_res.stdout)
+    assert "WARGLINE_LANG" in help_text
+    assert "--lang" in help_text
+    assert "--no-color" in help_text
 
     # Global --lang localizes CLI status messages.
     monkeypatch.setattr(cli, "_is_root", lambda: True)
