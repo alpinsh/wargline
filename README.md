@@ -136,7 +136,7 @@ Lockout prevention in `wargline` reduces lockout risk through five mechanisms:
 - Containers: `system.sysctl_network` apply is refused inside containers or when `/proc/sys` is read-only.
 - `tmux` or `screen` sessions: reattaching from a new SSH connection can inherit the multiplexer's original process tree, which can make `confirm` refuse (failing in the safe direction).
 - `firewalld` and `nftables` coverage limits: `wargline` checks active zones and `input` hook chains for evidence, not every custom table, forward chain, or rich rule.
-- Docker rules are read-only in v0.1: `firewall.docker_bypass` and `services.exposed_ports` detect exposures and provide manual guidance without editing compose files or firewall rules.
+- Docker rules are read-only: `firewall.docker_bypass` and `services.exposed_ports` detect exposures and provide manual guidance without editing compose files or firewall rules.
 - An agent with its own shell may still try `sudo`; MCP read-only mode does not make the agent read-only.
 - Agents that learn skills or memories from tool output keep wrong results too; review what they write.
 - Sudoers checks look at the command and its parent directories, not at files the command reads (compose files, build contexts, config files).
@@ -317,18 +317,17 @@ Those tools report findings; `wargline` also previews, applies, and rolls back a
 
 ## Limitations and roadmap
 
-Current v0.1 limitations:
+Current limitations:
 
 - Targets Linux hosts with `systemd` for watchdog rollback; non-`systemd` hosts require `--no-watchdog`.
 - `system.unattended_upgrades` applies only on Debian/Ubuntu (`apt`); RHEL/Fedora (`dnf-automatic`) is detection and guidance only.
-- `firewall.docker_bypass`, `services.exposed_ports`, and `system.sudoers_audit` are read-only in v0.1.
+- `firewall.docker_bypass`, `services.exposed_ports`, and `system.sudoers_audit` are read-only.
 - Ships with English (`en`) locale copy only.
-- The optional `[tui]` extra pins `textual<2` for v0.1.
 
-Planned post-0.1 work:
+Planned work:
 
-- Additional distribution coverage, rules, and locale translations.
-- Upgrade to a newer major `textual` release.
+- Turkish translation of all terminal output, including scan reports (planned for 0.3).
+- Additional distribution coverage and rules.
 
 ## License
 
